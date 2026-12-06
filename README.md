@@ -25,7 +25,3 @@ Open a `.crv` file to enter `carve-mode`.
 - [Carve documentation](https://markup-carve.github.io/carve/)
 - [Setup and full guide](docs/guide.md)
 - [Documentation index](docs/README.md)
-
-## License
-
-[MIT](LICENSE)
