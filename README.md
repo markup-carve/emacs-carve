@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/markup-carve/emacs-carve)](https://github.com/markup-carve/emacs-carve/releases/latest)
 [![License](https://img.shields.io/github/license/markup-carve/emacs-carve)](LICENSE)
 
-An Emacs major mode for Carve `.crv` files. Version 0.2.0 requires Emacs 27.1 or later. The `main` branch follows Carve 0.2. See the [Carve documentation](https://markup-carve.github.io/carve/) for the markup language.
+An Emacs major mode for Carve `.crv` files. Version 0.2.1 requires Emacs 27.1 or later. The `main` branch follows Carve 0.2. See the [Carve documentation](https://markup-carve.github.io/carve/) for the markup language.
 
 ## Features
 

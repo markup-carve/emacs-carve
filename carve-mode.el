@@ -3,7 +3,7 @@
 ;; Author: markup-carve <https://github.com/markup-carve>
 ;; Assisted-by: Claude Code:claude-opus-5-5
 ;; Maintainer: markup-carve <https://github.com/markup-carve>
-;; Version: 0.2.0
+;; Version: 0.2.1
 ;; Package-Requires: ((emacs "27.1"))
 ;; Keywords: languages
 ;; URL: https://github.com/markup-carve/emacs-carve
@@ -1167,6 +1167,45 @@ than swallowing the rest of the buffer."
   (rx (group (>= 2 "-")) (not (in "-")))
   "Match a run of two or more hyphens, bounded on the right.")
 
+(defconst carve--arrows
+  '("-->" "<--" "<-->" "--->" "<---" "<--->"
+    "==>" "<==" "<==>" "===>" "<===" "<===>")
+  "Complete arrow runs from C2-I-115.")
+
+(defun carve--adjacent-arrow-prefix (run)
+  "Return the first arrow in RUN when another arrow follows it."
+  (catch 'found
+    (dolist (arrow carve--arrows)
+      (when (and (string-prefix-p arrow run)
+                 (member (substring run (length arrow)) carve--arrows))
+        (throw 'found arrow)))
+    nil))
+
+(defun carve--fontify-operator-run (limit)
+  "Find a complete arrow or exact comparison sign before LIMIT."
+  (catch 'found
+    (while (re-search-forward "[<>=!-]\\{2,\\}" limit t)
+      (let* ((run (match-string-no-properties 0))
+             (beg (match-beginning 0))
+             (sign (string-match "!=\\|<=\\|>=" run))
+             (adjacent (carve--adjacent-arrow-prefix run)))
+        (cond
+         ((member run carve--arrows)
+          (set-match-data (list beg (+ beg (length run))
+                                beg (+ beg (length run))))
+          (throw 'found t))
+         (adjacent
+          (goto-char (+ beg (length adjacent)))
+          (set-match-data (list beg (point) beg (point)))
+          (throw 'found t))
+         ((and sign
+               (not (string-match-p "[<>=!]" (substring run 0 sign)))
+               (not (string-match-p "[<>=!]" (substring run (+ sign 2)))))
+          (set-match-data (list (+ beg sign) (+ beg sign 2)
+                                (+ beg sign) (+ beg sign 2)))
+          (throw 'found t)))))
+    nil))
+
 (defun carve--fontify-hyphen-run (limit)
   "Search for a converting hyphen run between point and LIMIT.
 
@@ -1188,7 +1227,10 @@ run at once, and an Emacs regexp has no lookaround to spell it with."
              (space-before (memq before '(?\s ?\t ?\n ?\xa0)))
              (word-after (and after (not (memq after '(?\s ?\t ?\n ?\xa0))))))
         (goto-char end)
-        (unless (and space-before word-after)
+        (unless (or (and space-before word-after)
+                    (and (eq before ?<)
+                         (not (eq (char-before (1- beg)) ?\\)))
+                    (eq after ?>))
           (set-match-data (list beg end beg end))
           (throw 'done t))))
     nil))
@@ -2619,18 +2661,8 @@ Without one the line is paragraph text, inside a quote or out of it."
     (,(rx (group "{--}"))
      (1 'carve-typographic-face))
 
-    ;; Smart arrows: <--> <-- --> <=> <== ==>.  A hyphen arrow needs its exact
-    ;; run, so `--->' and `<---' are dash runs; `->', `<-' and `<->' are text
-    ;; (CARVE-P3-022, carve#4815).
-    (,(rx (or bol (not (in "-"))) (group (or "<-->" "-->")))
-     (1 'carve-typographic-face))
-    (,(rx (group "<--") (or eol (not (in "->"))))
-     (1 'carve-typographic-face))
-    (,(rx (group (or "<=>" "<==" "==>")))
-     (1 'carve-typographic-face))
-
-    ;; Comparison: != <= >=
-    (,(rx (group (or "!=" "<=" ">=")))
+    ;; C2-I-115 and C2-I-117 classify the whole sign run first.
+    (carve--fontify-operator-run
      (1 'carve-typographic-face))
 
     ;; Em dash, en dash.

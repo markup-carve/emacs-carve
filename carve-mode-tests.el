@@ -1723,7 +1723,8 @@ matched, so a forced bold read the same as a forced strikethrough."
 
 (ert-deftest carve-test-smart-typography ()
   "Every run the renderer replaces carries the typographic face."
-  (dolist (run '("---" "--" "..." "-->" "<--" "<-->" "<=>" "<==" "==>"
+  (dolist (run '("---" "--" "..." "-->" "<--" "<-->" "--->" "<---"
+                 "<--->" "<==" "==>" "<==>" "===>" "<===" "<===>"
                  "!=" "<=" ">=" "(tm)" "+-" "{--}"))
     (should (carve-test--face-includes
              (carve-test--face-at (concat "a " run " b\n") run)
@@ -1731,20 +1732,38 @@ matched, so a forced bold read the same as a forced strikethrough."
 
 (ert-deftest carve-test-retired-replacements-are-text ()
   "`(c)', `(r)' (carve#4808) and the single-hyphen arrows (carve#4815) are text."
-  (dolist (run '("(c)" "(r)" "->" "<-" "<->"))
+  (dolist (run '("(c)" "(r)" "->" "<-" "<->" "<=>" "---->"
+                 "<====" "!==" ">>="))
     (should-not (carve-test--face-includes
                  (carve-test--face-at (concat "a " run " b\n") run)
                  'carve-typographic-face))))
 
 (ert-deftest carve-test-arrow-needs-its-exact-run ()
-  "A hyphen run longer than the arrow's is a dash run (CARVE-P3-022)."
+  "Three-hyphen arrows are complete; four-hyphen shafts stay text."
   (should (equal (carve-test--text-with-face "a--->b\n" 'carve-typographic-face)
-                 "---"))
+                 "--->"))
   (should (equal (carve-test--text-with-face "a<---b\n" 'carve-typographic-face)
-                 "---"))
+                 "<---"))
+  (should (equal (carve-test--text-with-face "a---->b\n" 'carve-typographic-face)
+                 ""))
   (should (equal (carve-test--text-with-face "a <--> b --> c <-- d\n"
                                              'carve-typographic-face)
                  "<-->--><--")))
+
+(ert-deftest carve-test-comparisons-adjacent-to-hyphens ()
+  "Hyphens do not disqualify an exact comparison sign."
+  (should (equal (carve-test--text-with-face "a -<= b >=- c ->= d\n"
+                                             'carve-typographic-face)
+                 "<=>=>=")))
+
+(ert-deftest carve-test-adjacent-arrows-and-escaped-angle ()
+  "Adjacent arrows color separately; an escaped angle leaves a dash run."
+  (should (equal (carve-test--text-with-face "a--><--b\n"
+                                             'carve-typographic-face)
+                 "--><--"))
+  (should (equal (carve-test--text-with-face "a \\<---- b\n"
+                                             'carve-typographic-face)
+                 "----")))
 
 (ert-deftest carve-test-braced-en-dash-is-not-a-deletion ()
   "`{--}' is an EN DASH, not an empty deletion (markup-carve/carve#1447).
