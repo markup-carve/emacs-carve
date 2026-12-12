@@ -1756,6 +1756,15 @@ matched, so a forced bold read the same as a forced strikethrough."
                                              'carve-typographic-face)
                  "<=>=>=")))
 
+(ert-deftest carve-test-adjacent-arrows-and-escaped-angle ()
+  "Adjacent arrows color separately; an escaped angle leaves a dash run."
+  (should (equal (carve-test--text-with-face "a--><--b\n"
+                                             'carve-typographic-face)
+                 "--><--"))
+  (should (equal (carve-test--text-with-face "a \\<---- b\n"
+                                             'carve-typographic-face)
+                 "----")))
+
 (ert-deftest carve-test-braced-en-dash-is-not-a-deletion ()
   "`{--}' is an EN DASH, not an empty deletion (markup-carve/carve#1447).
 The deletion rule owned the spelling, so a dash came back as editorial

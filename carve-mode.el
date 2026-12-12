@@ -1172,17 +1172,31 @@ than swallowing the rest of the buffer."
     "==>" "<==" "<==>" "===>" "<===" "<===>")
   "Complete arrow runs from C2-I-115.")
 
+(defun carve--adjacent-arrow-prefix (run)
+  "Return the first arrow in RUN when another arrow follows it."
+  (catch 'found
+    (dolist (arrow carve--arrows)
+      (when (and (string-prefix-p arrow run)
+                 (member (substring run (length arrow)) carve--arrows))
+        (throw 'found arrow)))
+    nil))
+
 (defun carve--fontify-operator-run (limit)
   "Find a complete arrow or exact comparison sign before LIMIT."
   (catch 'found
     (while (re-search-forward "[<>=!-]\\{2,\\}" limit t)
       (let* ((run (match-string-no-properties 0))
              (beg (match-beginning 0))
-             (sign (string-match "!=\\|<=\\|>=" run)))
+             (sign (string-match "!=\\|<=\\|>=" run))
+             (adjacent (carve--adjacent-arrow-prefix run)))
         (cond
          ((member run carve--arrows)
           (set-match-data (list beg (+ beg (length run))
                                 beg (+ beg (length run))))
+          (throw 'found t))
+         (adjacent
+          (goto-char (+ beg (length adjacent)))
+          (set-match-data (list beg (point) beg (point)))
           (throw 'found t))
          ((and sign
                (not (string-match-p "[<>=!]" (substring run 0 sign)))
@@ -1214,7 +1228,9 @@ run at once, and an Emacs regexp has no lookaround to spell it with."
              (word-after (and after (not (memq after '(?\s ?\t ?\n ?\xa0))))))
         (goto-char end)
         (unless (or (and space-before word-after)
-                    (eq before ?<) (eq after ?>))
+                    (and (eq before ?<)
+                         (not (eq (char-before (1- beg)) ?\\)))
+                    (eq after ?>))
           (set-match-data (list beg end beg end))
           (throw 'done t))))
     nil))
