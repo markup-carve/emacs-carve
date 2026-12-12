@@ -10,7 +10,7 @@ Releases before 0.1.5 are described on the
 
 ## [0.2.1] - 2026-12-12
 
-- Font lock colors the twelve complete arrow runs and exact comparison signs. Rejected one-character and overlong shafts, plus compound comparisons, stay text.
+- Font lock colors the twelve complete arrow runs and exact comparison signs. Rejected one-character and overlong shafts, plus compound comparisons, stay text (#101).
 
 **Full Changelog**: https://github.com/markup-carve/emacs-carve/compare/0.2.0...0.2.1
 
