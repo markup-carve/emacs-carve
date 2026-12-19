@@ -2757,3 +2757,193 @@ last part applies nothing (C2-B-254)."
     (should (carve-test--face-includes
              (carve-test--face-at "{.x}{:de}\npara\n" search)
              'carve-attribute-face))))
+
+(ert-deftest carve-test-quoted-code-fence ()
+  "A code fence inside a block quote is a fence (markup-carve/emacs-carve#104)."
+  (let ((src "> ```js {.x}\n> ::: note {.y}\n> *b*\n> ```\n\nafter *b*\n"))
+    (should (carve-test--face-includes (carve-test--face-at src "{.x}")
+                                       'carve-attribute-face))
+    (should (carve-test--face-includes (carve-test--face-at src "```js")
+                                       'carve-code-face))
+    (dolist (search '("::: note" "{.y}" "*b*\n>"))
+      (let ((face (carve-test--face-at src search)))
+        (should (carve-test--face-includes face 'carve-code-face))
+        (should-not (carve-test--face-includes face 'carve-attribute-face))
+        (should-not (carve-test--face-includes face 'carve-admonition-face))))
+    (with-temp-buffer
+      (insert src) (carve-mode) (font-lock-ensure)
+      (goto-char (point-min)) (forward-line 1)
+      (should (carve-test--face-includes (get-text-property (point) 'face)
+                                         'carve-blockquote-face))
+      (forward-line 2)
+      (should (carve-test--face-includes (get-text-property (point) 'face)
+                                         'carve-blockquote-face))
+      (should (carve-test--face-includes (get-text-property (+ 2 (point)) 'face)
+                                         'carve-code-face)))
+    ;; Prose after the quote is live again.
+    (with-temp-buffer
+      (insert src) (carve-mode) (font-lock-ensure)
+      (search-backward "*b*")
+      (should (carve-test--face-includes (get-text-property (point) 'face)
+                                         'carve-bold-face)))))
+
+(ert-deftest carve-test-quoted-code-fence-edges ()
+  "Quoted fences close, nest and refuse the way the engine reads them."
+  ;; Prose right behind a quoted closer is prose.
+  (should (carve-test--face-includes
+           (carve-test--face-at "> ```js\n> code\n> ```\n> *b*\n" "*b*")
+           'carve-bold-face))
+  ;; Only the quote's own markers are quote markers; the rest is code.
+  (should (carve-test--face-includes
+           (carve-test--face-at "```\n> prompt\n```\n" "> prompt")
+           'carve-code-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at "> ```\n> > text\n> ```\n" "> text")
+           'carve-code-face))
+  ;; A backtick behind the run makes the line no opener (C2-B-118).
+  (dolist (src '("> ```hello``` *b*\n> *x*\n" "```hello``` *b*\n*x*\n"))
+    (should (carve-test--face-includes (carve-test--face-at src "*x*")
+                                       'carve-bold-face)))
+  ;; The closer is read behind its own prefix, however that is indented.
+  (should-not (carve-test--face-includes
+               (carve-test--face-at "> ```js\n> code\n  > ```\n> *t*\n" "*t*")
+               'carve-code-face))
+  ;; A quote marker on a lazy line is text, and so is the fence behind it.
+  (should-not (carve-test--face-includes
+               (carve-test--face-at "text\n> ```js {.x}\n> body\n> ```\n" "{.x}")
+               'carve-attribute-face)))
+
+(ert-deftest carve-test-quoted-code-fence-review-shapes ()
+  "Empty quoted fences, nested lazy markers and comment blocks."
+  ;; A quote that ends right below its opener: no error, prose after it.
+  (should (carve-test--face-includes
+           (carve-test--face-at "> ```js\n\n*x*\n" "*x*") 'carve-bold-face))
+  ;; A blank quote line opens the nested quote, and its fence.
+  (should (carve-test--face-includes
+           (carve-test--face-at
+            "> outer\n>\n> > ```js {.x}\n> > code\n> > ```\n" "{.x}")
+           'carve-attribute-face))
+  ;; Under a list item or a refused fence line the marked line is lazy text.
+  (dolist (src '("> - item\n> > ```js {.x}\n> > code\n> > ```\n"
+                 "```hello``` *b*\n> ```js {.x}\n> foo\n> ```\n"))
+    (should-not (carve-test--face-includes (carve-test--face-at src "{.x}")
+                                           'carve-attribute-face)))
+  ;; A fence inside a comment block is comment.
+  (dolist (src '("%%%\n```js {.x}\nfoo\n```\n%%%\n"
+                 "%%%\n> ```js {.x}\n> foo\n> ```\n%%%\n"))
+    (should-not (carve-test--face-includes (carve-test--face-at src "{.x}")
+                                           'carve-attribute-face))))
+
+(ert-deftest carve-test-quoted-code-fence-third-review-shapes ()
+  "Partial regions, implicit ends, list-hosted closers, marker-only lines."
+  ;; A region that ends inside a quoted fence is widened to its closer.
+  (with-temp-buffer
+    (insert "> ```js {.x}\n> *b*\n> ```\n> *a*\n")
+    (carve-mode)
+    (font-lock-fontify-region 1 14)
+    (goto-char (point-min))
+    (search-forward "*b*")
+    (should (carve-test--face-includes
+             (get-text-property (1- (point)) 'face) 'carve-code-face)))
+  ;; A comment closer at the start of a region is no opener.
+  (let ((src "%%%\nfirst\n\nlast\n%%%\n\n```js {.x}\n*b*\n```\n"))
+    (with-temp-buffer
+      (insert src)
+      (carve-mode)
+      (font-lock-fontify-region (1+ (string-match "last" src)) (point-max))
+      (goto-char (point-min))
+      (search-forward "*b*")
+      (should (carve-test--face-includes
+               (get-text-property (1- (point)) 'face) 'carve-code-face))))
+  ;; A run in a body the quote ends does not pair past the quote.
+  (should (carve-test--face-includes
+           (carve-test--face-at "> ```\n> a ``` x\n*b*\n" "*b*")
+           'carve-bold-face))
+  ;; An indented quoted fence line without a closer is no block.
+  (should (carve-test--face-includes
+           (carve-test--face-at "> - ```js {.x}\n>   x\n>   ```\n>   *b*\n" "*b*")
+           'carve-bold-face))
+  ;; A marker-only lazy line keeps the next marked line lazy.
+  (should-not (carve-test--face-includes
+               (carve-test--face-at "> a\n> >\n> > ```js {.x}\n> > x\n> > ```\n"
+                                    "{.x}")
+               'carve-attribute-face)))
+
+(ert-deftest carve-test-quoted-code-fence-fourth-review-shapes ()
+  "Region ends at a quote end, comment closers, long marker-only runs."
+  (with-temp-buffer
+    (insert "> ```js {.x}\n> *b*\n\n*a*\n")
+    (carve-mode)
+    (font-lock-fontify-region 1 14)
+    (goto-char (point-min))
+    (search-forward "*b*")
+    (should (carve-test--face-includes
+             (get-text-property (1- (point)) 'face) 'carve-code-face)))
+  ;; A fence is skipped exactly where the comment face is painted.
+  (let ((src "%%%\n```js {.x}\n*b*\n```\n%%%%\n"))
+    (should (carve-test--face-includes (carve-test--face-at src "*b*")
+                                       'carve-code-face)))
+  (should-not (carve-test--face-includes
+               (carve-test--face-at
+                "> first\n> >\n> > > ```js {.x}\n> > > body\n> > > ```\n" "{.x}")
+               'carve-attribute-face))
+  ;; A `%%%' inside a code body opens no comment.
+  (should (carve-test--face-includes
+           (carve-test--face-at
+            "```\n%%%\n```\n\n%%%\n```js {.x}\n*b*\n```\n%%%\n" "*b*")
+           'font-lock-comment-face))
+  (should-not (carve-test--face-includes
+               (carve-test--face-at
+                ">  text\n> > ```js {.x}\n> > code\n> > ```\n" "{.x}")
+               'carve-attribute-face))
+  ;; A long run of marker-only lines is walked without recursion.
+  (let ((src (concat (apply #'concat (make-list 1600 "> >\n"))
+                     "> > ```js {.x}\n> > x\n> > ```\n")))
+    (should (carve-test--face-at src "{.x}"))))
+
+(ert-deftest carve-test-quoted-fence-cache-follows-the-quote-end ()
+  "An edit on the line that ended a quote re-reads the fence above it."
+  (with-temp-buffer
+    (insert "> ```\n> x\nabc def ghi\n")
+    (carve-mode)
+    (font-lock-ensure)
+    (goto-char (point-min))
+    (search-forward "abc")
+    (should-not (carve--verbatim-region-at (point)))
+    (beginning-of-line)
+    (insert "> ")
+    (search-forward "def")
+    (should (carve--verbatim-region-at (point))))
+  (with-temp-buffer
+    (insert "> ```\n> x\n>abc def\n")
+    (carve-mode)
+    (font-lock-ensure)
+    (goto-char (point-min))
+    (search-forward ">abc")
+    (should-not (carve--verbatim-region-at (point)))
+    (goto-char (1- (match-beginning 0)))
+    (forward-char 2)
+    (insert " ")
+    (search-forward "def")
+    (should (carve--verbatim-region-at (point)))))
+
+(ert-deftest carve-test-quoted-code-fence-ends-with-its-quote ()
+  "A line with fewer quote markers ends the quote and the fence in it."
+  (let ((src "> ```\n> code\n\n*b*\n> ```\n"))
+    (should-not (carve-test--face-includes (carve-test--face-at src "*b*")
+                                           'carve-code-face)))
+  (let ((src "> ```\n> *x*\n\n*b*\n"))
+    (should (carve-test--face-includes (carve-test--face-at src "*x*")
+                                       'carve-code-face))
+    (should-not (carve-test--face-includes (carve-test--face-at src "*b*")
+                                           'carve-code-face)))
+  (let ((src "> ```\n> *x*"))
+    (should (carve-test--face-includes (carve-test--face-at src "*x*")
+                                       'carve-code-face)))
+  (let ((src "> > ```\n> > *x*\n> > ```\n"))
+    (should (carve-test--face-includes (carve-test--face-at src "*x*")
+                                       'carve-code-face)))
+  ;; The line that ends the quote can open the next fence itself.
+  (let ((src "> ```\n> *x*\n```\n*y*\n```\n"))
+    (should (carve-test--face-includes (carve-test--face-at src "*y*")
+                                       'carve-code-face))))
