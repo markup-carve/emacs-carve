@@ -2813,6 +2813,27 @@ last part applies nothing (C2-B-254)."
                (carve-test--face-at "text\n> ```js {.x}\n> body\n> ```\n" "{.x}")
                'carve-attribute-face)))
 
+(ert-deftest carve-test-quoted-code-fence-review-shapes ()
+  "Empty quoted fences, nested lazy markers and comment blocks."
+  ;; A quote that ends right below its opener: no error, prose after it.
+  (should (carve-test--face-includes
+           (carve-test--face-at "> ```js\n\n*x*\n" "*x*") 'carve-bold-face))
+  ;; A blank quote line opens the nested quote, and its fence.
+  (should (carve-test--face-includes
+           (carve-test--face-at
+            "> outer\n>\n> > ```js {.x}\n> > code\n> > ```\n" "{.x}")
+           'carve-attribute-face))
+  ;; Under a list item or a refused fence line the marked line is lazy text.
+  (dolist (src '("> - item\n> > ```js {.x}\n> > code\n> > ```\n"
+                 "```hello``` *b*\n> ```js {.x}\n> foo\n> ```\n"))
+    (should-not (carve-test--face-includes (carve-test--face-at src "{.x}")
+                                           'carve-attribute-face)))
+  ;; A fence inside a comment block is comment.
+  (dolist (src '("%%%\n```js {.x}\nfoo\n```\n%%%\n"
+                 "%%%\n> ```js {.x}\n> foo\n> ```\n%%%\n"))
+    (should-not (carve-test--face-includes (carve-test--face-at src "{.x}")
+                                           'carve-attribute-face))))
+
 (ert-deftest carve-test-quoted-fence-cache-follows-the-quote-end ()
   "An edit on the line that ended a quote re-reads the fence above it."
   (with-temp-buffer
@@ -2824,6 +2845,18 @@ last part applies nothing (C2-B-254)."
     (should-not (carve--verbatim-region-at (point)))
     (beginning-of-line)
     (insert "> ")
+    (search-forward "def")
+    (should (carve--verbatim-region-at (point))))
+  (with-temp-buffer
+    (insert "> ```\n> x\n>abc def\n")
+    (carve-mode)
+    (font-lock-ensure)
+    (goto-char (point-min))
+    (search-forward ">abc")
+    (should-not (carve--verbatim-region-at (point)))
+    (goto-char (1- (match-beginning 0)))
+    (forward-char 2)
+    (insert " ")
     (search-forward "def")
     (should (carve--verbatim-region-at (point)))))
 

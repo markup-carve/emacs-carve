@@ -388,17 +388,21 @@ the lines behind at least as many markers that follow it."
                          (>= (carve--quote-depth) depth)
                          (progn (move-to-column
                                  (carve--quote-content-column depth))
-                                (not (looking-at carve--blank-line-re)))
+                                (not (looking-at "[ \t]*$")))
                          (zerop (forward-line -1)))
                (setq steps (1+ steps)))
              t)
            (let ((above (carve--quote-depth)))
              (and (< 0 above depth)
                   (progn (move-to-column (carve--quote-content-column above))
-                         (pcase (carve--line-kind)
-                           ('text t)
-                           ((or 'blank 'block) nil)
-                           (_ (carve--paragraph-state))))))))))
+                         ;; Text, or an item or term line, whose text the
+                         ;; marked line continues.
+                         (cond
+                          ((looking-at "[ \t]*$") nil)
+                          ((memq (carve--line-kind) '(text marker)) t)
+                          ((looking-at "[ \t]*:: ") t)
+                          ((eq (carve--line-kind) 'block) nil)
+                          (t (carve--paragraph-state))))))))))
 
 (defconst carve--marker-line-re
   (rx (zero-or-more (in " \t"))
@@ -499,6 +503,11 @@ One of `blank', `block', `opener', `comment', `marker', `caption', `text'
 or `indented'."
   (cond
    ((looking-at carve--blank-line-re) 'blank)
+   ;; A backtick after the run makes the line no fence (C2-B-118).
+   ((and (looking-at "[ \t]*```+")
+         (save-excursion (goto-char (match-end 0))
+                         (search-forward "`" (line-end-position) t)))
+    'text)
    ((looking-at carve--interrupter-line-re) 'block)
    ;; A comment-only line renders nothing and does not end a paragraph.
    ((looking-at (rx (zero-or-more (in " \t")) "%%")) 'comment)
@@ -789,10 +798,12 @@ LENGTHS are the colon runs of the divs open below the line at POS.")
   "Drop the cached verbatim regions at or after BEG."
   (when carve--verbatim-scanned
     (setq carve--verbatim-open nil)
-    ;; A region a quote ended implicitly stops at the newline before BEG,
-    ;; and an edit on that line decides whether the quote still ends there.
+    ;; A region a quote ended implicitly stops at the newline before the
+    ;; edited line, and that line decides whether the quote still ends there.
     (while (and carve--verbatim-cache
-                (>= (cdar carve--verbatim-cache) (1- beg)))
+                (>= (cdar carve--verbatim-cache)
+                    (1- (save-excursion (goto-char beg)
+                                        (line-beginning-position)))))
       (pop carve--verbatim-cache))
     ;; Resume on the line AFTER the last kept region: its end is the end of
     ;; the closing fence line, and rescanning that line would read the closer
@@ -1069,7 +1080,7 @@ closer still read the line that ended the quote."
   "Search for RE before LIMIT, skipping metadata blocks font-lock has painted."
   (let (found)
     (while (and (setq found (re-search-forward re limit t))
-                (eq (get-text-property (match-beginning 1) 'face)
+                (eq (get-text-property (match-beginning 0) 'face)
                     'carve-frontmatter-face)))
     found))
 
@@ -1087,13 +1098,25 @@ A marker past DEPTH is code of the fence body."
                            'face 'carve-blockquote-face)
         (forward-line 1)))))
 
+(defconst carve--fence-or-comment-re
+  (concat "\\(?:" carve--verbatim-fence-re "\\)\\|\\(?:"
+          carve--comment-fence-re "\\)")
+  "A code fence line (group 1) or a comment fence line (group 2).")
+
 (defun carve--search-fence-opener (limit)
   "Search for a line before LIMIT that opens a code, raw, or math fence.
-Match data as for `carve--verbatim-fence-re'."
+Match data as for `carve--verbatim-fence-re'.  A `%%%' comment block is
+stepped over whole, as `carve--verbatim-scan' does: a fence in it is
+comment."
   (let (found)
     (while (and (not found)
-                (carve--search-outside-metadata carve--verbatim-fence-re limit))
-      (setq found (carve--fence-line-opens-p)))
+                (carve--search-outside-metadata carve--fence-or-comment-re limit))
+      (if (match-beginning 1)
+          (setq found (carve--fence-line-opens-p))
+        ;; At least the opener's length and bare (C2-B-109).
+        (re-search-forward (concat "^[ \t]*" (regexp-quote (match-string 2))
+                                   "%*[ \t]*$")
+                           limit 'move)))
     found))
 
 (defun carve--fontify-fenced-blocks (limit)
@@ -3237,7 +3260,8 @@ to the end of its paragraph."
                (body (min end (1+ (line-end-position))))
                (closer (carve--closing-fence body end char len column))
                (body-end (if closer (car closer) end)))
-          (carve--inert-percent body body-end)
+          ;; A quote that ends right below its opener leaves no body.
+          (carve--inert-percent body (max body body-end))
           (goto-char body-end)
           (forward-line 1)))
        ;; The body of a comment fence is a comment already, so a `%%' inside
