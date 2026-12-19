@@ -377,35 +377,33 @@ behind it is no block either."
   "Non-nil when the inner quote markers at point continue text above.
 Under a quote line holding paragraph text, a line with more markers is
 a lazy line of that paragraph, and its extra markers are text.  So are
-the lines behind at least as many markers that follow it."
+the lines behind at least as many markers that follow it, and a line of
+markers only is lazy when its own markers are."
   (let ((depth (carve--quote-depth))
-        (steps 0))
+        (steps 0)
+        result)
     (save-excursion
-      (and (> depth 1)
-           (zerop (forward-line -1))
-           (progn
-             (while (and (< steps 200)
-                         (>= (carve--quote-depth) depth)
-                         (progn (move-to-column
-                                 (carve--quote-content-column depth))
-                                (not (looking-at "[ \t]*$")))
-                         (zerop (forward-line -1)))
-               (setq steps (1+ steps)))
-             t)
-           (let ((above (carve--quote-depth)))
-             (if (>= above depth)
-                 ;; A marker-only line: lazy itself when its markers are.
-                 (and (< steps 200) (carve--nested-quote-lazy-p))
-             (and (< 0 above depth)
-                  (progn (move-to-column (carve--quote-content-column above))
-                         ;; Text, or an item or term line, whose text the
-                         ;; marked line continues.
-                         (cond
-                          ((looking-at "[ \t]*$") nil)
-                          ((memq (carve--line-kind) '(text marker)) t)
-                          ((looking-at "[ \t]*:: ") t)
-                          ((eq (carve--line-kind) 'block) nil)
-                          (t (carve--paragraph-state)))))))))))
+      (while (and (> depth 1) (< steps 200) (zerop (forward-line -1)))
+        (setq steps (1+ steps))
+        (let ((above (carve--quote-depth)))
+          (move-to-column (carve--quote-content-column (min above depth)))
+          (cond
+           ;; Same text run: keep walking up.
+           ((and (>= above depth) (not (looking-at "[ \t]*$"))))
+           ;; Markers only: lazy when those markers are.
+           ((and (> above 0) (looking-at "[ \t]*$"))
+            (setq depth (if (> above 1) above 0)))
+           ((zerop above) (setq depth 0))
+           ;; Text, or an item or term line, whose text the marked line
+           ;; continues.
+           (t (setq result
+                    (cond
+                     ((memq (carve--line-kind) '(text marker)) t)
+                     ((looking-at "[ \t]*:: ") t)
+                     ((eq (carve--line-kind) 'block) nil)
+                     (t (carve--paragraph-state))))
+              (setq depth 0))))))
+    result))
 
 (defconst carve--marker-line-re
   (rx (zero-or-more (in " \t"))
@@ -1066,11 +1064,13 @@ quote, is a block only with a closer."
       (goto-char from)
       (unless (bolp) (forward-line 1))
       (catch 'found
-        (while (and (< (point) limit) (not (eobp)))
+        ;; The line at LIMIT is still read for a quote end.
+        (while (and (<= (point) limit) (not (eobp)))
           (when (< (carve--quote-depth) depth)
             (throw 'found (and (< column 2)
                                (cons (1- (point)) (1- (point))))))
-          (when (and (= (carve--quote-depth) depth)
+          (when (and (< (point) limit)
+                     (= (carve--quote-depth) depth)
                      (looking-at carve--quote-prefix-re)
                      (progn (goto-char (match-end 0))
                             (looking-at re))
@@ -1112,8 +1112,7 @@ A marker past DEPTH is code of the fence body."
 (defun carve--search-fence-opener (limit)
   "Search for a line before LIMIT that opens a code, raw, or math fence.
 Match data as for `carve--verbatim-fence-re'.  A `%%%' comment block is
-stepped over whole, as `carve--verbatim-scan' does: a fence in it is
-comment."
+stepped over whole: a fence in it is comment."
   (let (found)
     (while (and (not found)
                 (carve--search-outside-metadata carve--fence-or-comment-re limit))
@@ -1123,10 +1122,14 @@ comment."
        ((let ((block (save-match-data
                        (carve--verbatim-region-at (match-beginning 0)))))
           (and block (< (car block) (match-beginning 0)))))
-       ;; At least the opener's length and bare (C2-B-109).
-       (t (re-search-forward (concat "^[ \t]*" (regexp-quote (match-string 2))
-                                     "%*[ \t]*$")
-                             limit 'move))))
+       ;; The closer `carve--fontify-comment-blocks' pairs, so what this
+       ;; skips is what that paints; an unclosed run is one comment line.
+       (t (let ((closer-re (concat "^[ \t]*" (regexp-quote (match-string 2))
+                                   "[^%\n]*$")))
+            (end-of-line)
+            (let ((here (point)))
+              (unless (re-search-forward closer-re limit t)
+                (goto-char here)))))))
     found))
 
 (defun carve--fontify-fenced-blocks (limit)

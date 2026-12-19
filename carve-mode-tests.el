@@ -2869,6 +2869,29 @@ last part applies nothing (C2-B-254)."
                                     "{.x}")
                'carve-attribute-face)))
 
+(ert-deftest carve-test-quoted-code-fence-fourth-review-shapes ()
+  "Region ends at a quote end, comment closers, long marker-only runs."
+  (with-temp-buffer
+    (insert "> ```js {.x}\n> *b*\n\n*a*\n")
+    (carve-mode)
+    (font-lock-fontify-region 1 14)
+    (goto-char (point-min))
+    (search-forward "*b*")
+    (should (carve-test--face-includes
+             (get-text-property (1- (point)) 'face) 'carve-code-face)))
+  ;; A fence is skipped exactly where the comment face is painted.
+  (let ((src "%%%\n```js {.x}\n*b*\n```\n%%%%\n"))
+    (should (carve-test--face-includes (carve-test--face-at src "*b*")
+                                       'carve-code-face)))
+  (should-not (carve-test--face-includes
+               (carve-test--face-at
+                "> first\n> >\n> > > ```js {.x}\n> > > body\n> > > ```\n" "{.x}")
+               'carve-attribute-face))
+  ;; A long run of marker-only lines is walked without recursion.
+  (let ((src (concat (apply #'concat (make-list 1600 "> >\n"))
+                     "> > ```js {.x}\n> > x\n> > ```\n")))
+    (should (carve-test--face-at src "{.x}"))))
+
 (ert-deftest carve-test-quoted-fence-cache-follows-the-quote-end ()
   "An edit on the line that ended a quote re-reads the fence above it."
   (with-temp-buffer
