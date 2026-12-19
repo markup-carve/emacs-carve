@@ -2947,3 +2947,13 @@ last part applies nothing (C2-B-254)."
   (let ((src "> ```\n> *x*\n```\n*y*\n```\n"))
     (should (carve-test--face-includes (carve-test--face-at src "*y*")
                                        'carve-code-face))))
+
+(ert-deftest carve-test-div-inline-boundaries ()
+  "Lazy div text stays code, but a real div interrupts a span (#112)."
+  (dolist (div '("::: note {.y}" ":::note {.y}" ":::: note {.y}"))
+    (let ((lazy (concat "text\n> ```\n> " div "\n> ```\n"))
+          (active (concat "> ```a` {.x}\n> " div "\n*w*\n> ```\n")))
+      (dolist (token '(":::" "note" "{.y}"))
+        (should (eq (carve-test--face-at lazy token) 'carve-code-face)))
+      (should (carve-test--face-includes
+               (carve-test--face-at active "*w*") 'carve-bold-face)))))

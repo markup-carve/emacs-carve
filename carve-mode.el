@@ -369,9 +369,7 @@ behind it is no block either."
     (save-excursion
       (and (not (progn (goto-char (match-end 1))
                        (search-forward "`" (line-end-position) t)))
-           (or (zerop (carve--quote-depth))
-               (not (or (carve--paragraph-state t)
-                        (carve--nested-quote-lazy-p))))))))
+           (carve--active-prefix-p)))))
 
 (defun carve--nested-quote-lazy-p ()
   "Non-nil when the inner quote markers at point continue text above.
@@ -2344,10 +2342,6 @@ Without one the line is paragraph text, inside a quote or out of it."
      (1 'carve-admonition-face)
      (2 'carve-admonition-face nil t))
 
-    ;; The attribute run that ends a div opener (C2-B-254).
-    (,carve--div-opener-attribute-re
-     (1 'carve-attribute-face))
-
     ;; Table.
     ;; The pipes, the header marker `|=' and a cell's alignment, on a table
     ;; row only: a line that opens with a pipe and ends in one, at the top
@@ -2430,13 +2424,6 @@ Without one the line is paragraph text, inside a quote or out of it."
              (group (or "::" ":")) (one-or-more " ") (not (in " \t\n")))
         limit))
      (1 'carve-markup-face))
-    (,(rx line-start (zero-or-more (in " \t"))
-          (one-or-more ">" " " (zero-or-more (in " \t")))
-          (group (>= 3 ?:))
-          (or (seq (zero-or-more " ") (in "a-zA-Z0-9_-" " ")) line-end)
-          (zero-or-more not-newline) line-end)
-     (1 'carve-admonition-face))
-
     ;; Caption: a `^ ' line below a block that takes one.
     (carve--fontify-caption
      (1 'carve-markup-face))
@@ -2692,6 +2679,18 @@ Without one the line is paragraph text, inside a quote or out of it."
     ;; which an Emacs regexp can say (markup-carve/emacs-carve#21).
     (carve--fontify-code-span
      (1 'carve-code-face keep))
+
+    ;; A lazy quote marker and the div behind it can be inline code.
+    (,(rx line-start (zero-or-more (in " \t"))
+          (one-or-more ">" " " (zero-or-more (in " \t")))
+          (group (>= 3 ?:))
+          (or (seq (zero-or-more " ") (in "a-zA-Z0-9_-" " ")) line-end)
+          (zero-or-more not-newline) line-end)
+     (1 'carve-admonition-face))
+
+    ;; The attribute run that ends a div opener (C2-B-254).
+    (,carve--div-opener-attribute-re
+     (1 'carve-attribute-face))
 
     ;; The reserved include directive `{{ path #section @key:value }}' (PART 9
     ;; section 19).  The core leaves it literal and a processor expands it only
@@ -3217,6 +3216,18 @@ can reach."
        ((eq char ?%) (carve--propertize-percent end))
        (t (forward-char 1))))))
 
+(defun carve--active-prefix-p ()
+  "Return non-nil if the quote markers here belong to containers."
+  (or (zerop (carve--quote-depth))
+      (not (or (carve--paragraph-state t)
+               (carve--nested-quote-lazy-p)))))
+
+(defconst carve--div-boundary-re
+  (rx line-start (opt (regexp carve--quote-prefix-re))
+      (zero-or-more (in " \t")) (>= 3 ?:)
+      (or line-end (in " a-zA-Z0-9_-")))
+  "A div that interrupts prose at an active prefix (C2-B-119).")
+
 (defun carve--prose-end (limit)
   "The end of the prose run starting at point, bounded by LIMIT.
 A blank line ends it because an inline run does not cross one, and a
@@ -3227,6 +3238,8 @@ fence-shaped line ends it because a fence opens a block wherever it stands."
                 (not (looking-at carve--blank-line-re))
                 (not (and (looking-at carve--verbatim-fence-re)
                           (carve--fence-line-opens-p)))
+                (not (and (looking-at carve--div-boundary-re)
+                          (carve--active-prefix-p)))
                 (not (looking-at carve--comment-fence-re))
                 (not (carve--metadata-end)))
       (forward-line 1))
