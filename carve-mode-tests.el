@@ -2662,7 +2662,8 @@ leaves only further words (C2-B-122)."
                   ("```  {.x}" "{.x}")
                   ("```js {.x} {.y}" "{.x}")
                   ("```js {.x} {.y}" "{.y}")
-                  ("```js {1x}" "{1x}")))
+                  ("```js {1x}" "{1x}")
+                  ("```js \"a`b\" {.x}" "{.x}")))
     (should-not (carve-test--opener-attribute-p (car case) (cadr case)))))
 
 (ert-deftest carve-test-div-opener-attributes ()

@@ -982,8 +982,12 @@ an indented fence at the top level is the cheaper error."
              ;; INSIDE the body ended the block early and everything after the
              ;; sample went live (markup-carve/emacs-carve#21).
              (closer (carve--closing-fence (point) limit char len column))
-             ;; A raw fence takes no attributes (C2-B-105).
+             ;; A raw fence takes no attributes (C2-B-105), and a backtick
+             ;; behind the run makes the line no opener (C2-B-118).
              (run (and (not format-beg)
+                       (not (string-match-p
+                             "`" (buffer-substring-no-properties
+                                  (+ opener-beg len) opener-end)))
                        (save-excursion
                          (goto-char opener-beg)
                          (beginning-of-line)
