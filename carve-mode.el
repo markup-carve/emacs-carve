@@ -598,29 +598,85 @@ or at the start of the document it is prose too."
 
 ;;;; Verbatim regions
 
-(defconst carve--attribute-line-re
-  (let* ((ident '(seq (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-"))))
-         (value '(or (seq "\"" (zero-or-more (not (in ?\"))) "\"")
-                     (seq "'" (zero-or-more (not (in ?'))) "'")
-                     (one-or-more (not (in " \t\"'{}")))))
+(defconst carve--attribute-block-rx
+  (let* ((name '(one-or-more (in "a-zA-Z0-9_-")))
+         (key '(seq (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-"))))
+         ;; A bare key does not start with `_' (C2-I-031).
+         (bare-key '(seq (in "a-zA-Z") (zero-or-more (in "a-zA-Z0-9_-"))))
+         (quoted (lambda (q)
+                   `(seq ,q (zero-or-more (or (seq "\\" (not (in "\n")))
+                                              (not (in ,q "\\\n"))))
+                         ,q)))
+         (value `(or ,(funcall quoted "\"") ,(funcall quoted "'")
+                     (one-or-more (not (in " \t\"'\\|}\n")))))
          ;; The language attribute (markup-carve/carve#1114): a colon, then
          ;; an optional tag of 1-8 alphanumeric subtags joined by hyphens.
-         ;; It is the ONE item that opens with a colon, and the payload here
-         ;; is validated as a whole, so an item the alternation does not know
-         ;; leaves the entire line unfontified rather than losing one token.
          (lang-item '(seq ":" (opt (seq (repeat 1 8 (in "a-zA-Z0-9"))
                                         (zero-or-more
                                          (seq "-" (repeat 1 8 (in "a-zA-Z0-9"))))))))
          (item `(or ,lang-item
-                    (seq (in ".#") ,ident)
-                    (seq ,ident (opt "=" ,value)))))
-    (rx-to-string
-     `(seq line-start (zero-or-more space)
-           (group "{" (zero-or-more space) ,item
-                  (zero-or-more (seq (one-or-more space) ,item))
-                  (zero-or-more space) "}")
-           (zero-or-more space) line-end)))
+                    (seq (in ".#") ,name)
+                    (seq ,key "=" ,value)
+                    ,bare-key)))
+    ;; Spaces only and one line (C2-I-028): a tab or a line break inside the
+    ;; braces makes it no attribute block.
+    `(seq "{" (zero-or-more " ") ,item
+          (zero-or-more (seq (one-or-more " ") ,item))
+          (zero-or-more " ") "}"))
+  "The `rx' form of one valid attribute block (C2-I-028 to C2-I-034).")
+
+(defconst carve--attribute-line-re
+  (rx-to-string
+   `(seq line-start (zero-or-more (in " \t"))
+         (group ,carve--attribute-block-rx)
+         (zero-or-more (in " \t")) line-end))
   "Match a block-attribute line.")
+
+(defconst carve--opener-attribute-parts
+  (let ((title '(seq "\"" (zero-or-more (or (seq "\\" (not (in "\n")))
+                                              (not (in "\"\\\n"))))
+                     "\""))
+        (label '(seq "[" (zero-or-more (not (in "]\n"))) "]")))
+    (list title label
+          `(seq (group (one-or-more ,carve--attribute-block-rx))
+                (zero-or-more (in " \t")) line-end)))
+  "The `rx' forms of an opener's title, label and attribute run (C2-B-254).")
+
+(defconst carve--code-opener-attribute-re
+  (pcase-let ((`(,title ,label ,run) carve--opener-attribute-parts))
+    (rx-to-string
+     `(seq line-start (zero-or-more (in " \t")) (>= 3 ?`) (opt " ")
+           (or (seq (or (seq (one-or-more (in "a-zA-Z0-9#+./_-"))
+                             (opt (one-or-more " ") ,title))
+                        ,title)
+                    (opt (one-or-more " ") ,label)
+                    (zero-or-more " "))
+               (seq ,label (zero-or-more " "))
+               "")
+           ,run)))
+  "Match a code fence opener that ends in an attribute run, the run as group 1.
+The run is the last part of the opener and every part before it must be a
+real one (C2-B-254): a brace behind further words is no attribute run.
+With no part before it, the run is glued to the fence or behind one space
+\(C2-B-122).  A raw fence takes none (C2-B-105); its caller checks that.")
+
+(defconst carve--div-opener-attribute-re
+  (pcase-let ((`(,title ,label ,run) carve--opener-attribute-parts))
+    (rx-to-string
+     `(seq line-start (zero-or-more (in " \t"))
+           (zero-or-more ">" " " (zero-or-more (in " \t")))
+           (>= 3 ?:)
+           (or (seq (or (seq (zero-or-more " ") (one-or-more (in "a-zA-Z0-9_-"))
+                             (opt (one-or-more " ") ,title))
+                        (seq (one-or-more " ") ,title))
+                    (opt (one-or-more " ") ,label)
+                    (zero-or-more " "))
+               (seq (one-or-more " ") ,label (zero-or-more " "))
+               (one-or-more " "))
+           ,run)))
+  "Match a div opener that ends in an attribute run, the run as group 1.
+A sigil div takes no attributes (C2-B-122) and `:::{.x}' is text
+\(C2-B-119), so with no part before it the run stands behind a space.")
 
 (defconst carve--metadata-opener-re
   (rx line-start "---" (opt " ") (one-or-more (in "a-zA-Z0-9"))
@@ -892,7 +948,8 @@ Returns a cons of the closer\='s bounds."
   "Search for a fenced code, raw, or math block between point and LIMIT.
 Set match groups so font-lock can color the opener, body, and closer.
 Group 1 is the whole opener line, group 2 the body, group 3 the closer,
-and group 4 the `=FORMAT' token of a raw block (empty when there is none).
+group 4 the `=FORMAT' token of a raw block and group 5 the attribute run
+ending the opener (each empty when there is none).
 
 LEADING WHITESPACE IS PART OF THE OPENER.  A fence opens at its
 container's content column, which is zero only at the top level, so an
@@ -924,19 +981,33 @@ an indented fence at the top level is the cheaper error."
              ;; take one at ANY indent - so a delimiter-shaped line indented
              ;; INSIDE the body ended the block early and everything after the
              ;; sample went live (markup-carve/emacs-carve#21).
-             (closer (carve--closing-fence (point) limit char len column)))
+             (closer (carve--closing-fence (point) limit char len column))
+             ;; A raw fence takes no attributes (C2-B-105), and a backtick
+             ;; behind the run makes the line no opener (C2-B-118).
+             (run (and (not format-beg)
+                       (not (string-match-p
+                             "`" (buffer-substring-no-properties
+                                  (+ opener-beg len) opener-end)))
+                       (save-excursion
+                         (goto-char opener-beg)
+                         (beginning-of-line)
+                         (and (looking-at carve--code-opener-attribute-re)
+                              (cons (match-beginning 1) (match-end 1)))))))
         ;; Find the closing fence (same char, at least as long).
         (if closer
             (let ((closer-beg (car closer))
                   (closer-end (cdr closer)))
-              ;; Match data: 0=all 1=opener line 2=body 3=closer 4=raw format.
+              ;; Match data: 0=all 1=opener line 2=body 3=closer 4=raw format
+              ;; 5=attribute run.
               (set-match-data
                (list opener-beg closer-end
                      opener-beg opener-end                 ; opener line
                      (min (1+ opener-end) closer-beg) closer-beg ; body
                      closer-beg closer-end                 ; closer
                      (or format-beg opener-beg)            ; raw `=FORMAT'
-                     (or format-end opener-beg)))
+                     (or format-end opener-beg)
+                     (or (car run) opener-beg)             ; attribute run
+                     (or (cdr run) opener-beg)))
               ;; Past the closer, so the next call does not read the block's
               ;; own body as a stack of openers.  `carve--closing-fence' looks
               ;; without moving, where the search it replaced moved.
@@ -978,7 +1049,9 @@ an indented fence at the top level is the cheaper error."
                    (min (1+ opener-end) (point-max)) (point-max)  ; body
                    (point-max) (point-max)                        ; closer
                    (or format-beg opener-beg)                     ; raw `=FORMAT'
-                   (or format-end opener-beg)))
+                   (or format-end opener-beg)
+                   (or (car run) opener-beg)                      ; attribute run
+                   (or (cdr run) opener-beg)))
             (goto-char (point-max))
             (throw 'done t)))))
     nil))
@@ -1893,7 +1966,8 @@ Without one the line is paragraph text, inside a quote or out of it."
      (2 'carve-code-face keep)
      (2 (carve--fontify-fence-natively) nil t)
      (3 'carve-code-face)
-     (4 'carve-attribute-face t))
+     (4 'carve-attribute-face t)
+     (5 'carve-attribute-face t))
 
     ;; Comment block: a `%%%' fence and everything between it and its closer.
     ;;
@@ -2022,6 +2096,10 @@ Without one the line is paragraph text, inside a quote or out of it."
           (zero-or-more not-newline) line-end)
      (1 'carve-admonition-face)
      (2 'carve-admonition-face nil t))
+
+    ;; The attribute run that ends a div opener (C2-B-254).
+    (,carve--div-opener-attribute-re
+     (1 'carve-attribute-face))
 
     ;; Table.
     ;; The pipes, the header marker `|=' and a cell's alignment, on a table
