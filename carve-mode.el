@@ -1092,7 +1092,9 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
 
 (defun carve--lazy-body-marker-p (state pad)
   "Check whether a marker at PAD continues the paragraph in STATE."
-  (or (memq (cadr state) '(prose quoted))
+  (or (eq (cadr state) 'prose)
+      (and (consp (cadr state)) (or (not (nth 2 state)) (>= pad (nth 2 state))))
+      (and (eq (cadr state) 'item) (looking-at "\\[\\^"))
       (and (eq (cadr state) 'definition)
            (< pad (or (nth 2 state) 1))
            (not (looking-at (rx (or ": " "[^")))))))
@@ -1133,7 +1135,7 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
   (let* ((kind (carve--line-kind))
          (definition (looking-at (rx (or ": " "[^"))))
          (lazy (and (cadr state) (not (integerp (cadr state)))
-                    (not (and (eq (cadr state) 'quoted)
+                    (not (and (consp (cadr state))
                               (looking-at (rx (+ ">" (* (in " \t"))) line-end))))
                     (or (memq kind '(text opener caption))
                         (and (eq kind 'marker)
@@ -1150,8 +1152,10 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
                         (- (current-column) base)
                       (and (not width)
                          (or lazy (carve--paragraph-content-p))
-                         (cond ((and (looking-at "> ")
-                                     (or (not lazy) (eq (cadr state) 'quoted))) 'quoted)
+                         (cond ((and lazy (consp (cadr state))) (cadr state))
+                               ((and (not lazy) (looking-at carve--quote-prefix-re))
+                                (cons 'quote (seq-count (lambda (c) (eq c ?>))
+                                                        (match-string 0))))
                                ((null active) 'prose)
                                ((or definition (and lazy (eq (cadr state) 'definition)))
                                 'definition)
@@ -1190,7 +1194,10 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
             (cons nil (cons nil (cddr state)))
           (cons (car state) (cons 'stanza (cddr state)))))
        ((looking-at "%%\\(?:[^%]\\|$\\)")
-        (if (cadr state) state
+        (if (not (save-excursion
+                   (and (zerop (forward-line -1))
+                        (gethash (cons (point) 'opaque) carve--host-cache))))
+            state
           (cons nil (cons nil (seq-drop-while (lambda (n) (> n pad)) (cddr state))))))
        (t (carve--replay-content state base pad))))))
 
@@ -3402,8 +3409,9 @@ can reach."
           (let ((end (match-end 0)))
             (let ((state (carve--prior-host-state host))
                   (pad (- (current-column) base)))
-              (when (or (carve--line-block-width state pad)
-                        (and (integerp (cadr state)) (> pad (cadr state))))
+              (when (and (not item)
+                         (or (carve--line-block-width state pad)
+                             (and (integerp (cadr state)) (> pad (cadr state)))))
                 (throw 'invalid nil)))
             (if (eq (char-after) ?>)
                 (progn (setq host (carve--fence-host end))
@@ -3443,26 +3451,28 @@ can reach."
           (and (looking-at carve--quote-prefix-re)
                (>= (seq-count (lambda (c) (eq c ?>)) (match-string 0)) depth)))))))
 
-(defun carve--quote-left-item-p ()
-  "Return non-nil on an unindented lazy quote after an item-owned quote."
-  (save-excursion
-    (beginning-of-line)
-    (and (eq (char-after) ?>)
-         (eq (cadr (carve--prior-host-state nil)) 'quoted)
-         (cddr (carve--prior-host-state nil)))))
+(defun carve--quote-active-p (depth)
+  "Check DEPTH against the quote that owns the open paragraph."
+  (let* ((state (carve--prior-host-state nil))
+         (paragraph (cadr state)))
+    (cond
+     ((consp paragraph)
+      (and (<= depth (cdr paragraph))
+           (>= (current-indentation) (or (nth 2 state) 0))))
+     ((eq paragraph 'definition) nil)
+     ((save-excursion
+        (and carve--host-cache (zerop (forward-line -1))
+             (gethash (cons (point) 'opaque) carve--host-cache))))
+     (t (and (or (not (carve--paragraph-state t))
+                 (carve--continued-quote-p)
+                 (carve--item-quote-continuation-p))
+             (not (carve--nested-quote-lazy-p)))))))
 
 (defun carve--active-prefix-p ()
   "Return non-nil if the quote markers here belong to containers."
   (and (carve--item-prefix-active-p)
-       (or (zerop (carve--quote-depth))
-           (save-excursion
-             (and carve--host-cache (zerop (forward-line -1))
-                  (gethash (cons (point) 'opaque) carve--host-cache)))
-           (and (not (carve--quote-left-item-p))
-                (or (not (carve--paragraph-state t))
-                    (carve--continued-quote-p)
-                    (carve--item-quote-continuation-p))
-                (not (carve--nested-quote-lazy-p))))))
+       (let ((depth (carve--quote-depth)))
+         (or (zerop depth) (carve--quote-active-p depth)))))
 
 (defun carve--search-div (regexp limit)
   "Search for REGEXP before LIMIT, ignoring lazy quote markers."

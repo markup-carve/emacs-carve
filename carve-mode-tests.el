@@ -3210,3 +3210,21 @@ last part applies nothing (C2-B-254)."
                                    "*outside*") 'carve-code-face))
   (should (equal (carve-test--syntax-at "-{title=\"50%%\"} ```js {.x}\n  code\n*outside*" "%%")
                  (string-to-syntax "."))))
+
+(ert-deftest carve-test-fence-host-after-lazy-quote ()
+  "The active quote depth survives lines with fewer quote marks."
+  (dolist (src '("- item\n\n%% note\n  %%%\n  *hidden*\n*outside*"
+                 "- > item\n- %%%\n  *hidden*\n*outside*"
+                 "# Heading\n- - %%%\n    *hidden*\n*outside*"
+                 "# Heading\n- > %%%\n  > *hidden*\n*outside*"
+                 "> > hi\n> lazy\n> > %%%\n> > *hidden*\n*outside*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*outside*") 'carve-bold-face))))
+  (dolist (src '("- item\n[^n]: %%%\n  *visible*\n*out*"
+                 "Ref[^n].\n\n[^n]: first\n> %%%\n> *visible*"
+                 "> quote\nlazy\n> > %%%\n> > *visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face)))))
