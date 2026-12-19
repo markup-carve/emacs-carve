@@ -3384,3 +3384,18 @@ last part applies nothing (C2-B-254)."
   (should-not (eq (carve-test--face-at "- ::: |\n  x\n  %%%\n%% c\n %%%\nz\n" "z")
                   'font-lock-comment-face))
   (should-not (carve-test--syntax-at "::: |\n`code\ntext %% note\n:::" "%%")))
+
+(ert-deftest carve-test-fence-nested-host-transitions ()
+  "Carry only active containers across opaque regions."
+  (dolist (src '("::: note\n- a\n  1. %%%\n     *hidden*\n %%%\n:::\n*visible*"
+                 "[^n]: - %%%\n        hidden\n+\n*hidden*\n%%%\n*visible*"
+                 "> :: term\n> : %%%\n>   first\n%%%\n> : %%%\n>   *hidden*\n%%%\n*visible*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (should (carve-test--face-includes
+           (carve-test--face-at "- ::: |\n  stanza\n  %%%\n\n*visible*" "*visible*")
+           'carve-bold-face))
+  (should (eq (carve-test--face-at "- ::: |\n  stanza\n```\ncode\n```\n  ```js {.x}\n*body*"
+                                   "{.x}") 'carve-attribute-face)))
