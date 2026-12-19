@@ -1758,6 +1758,27 @@ and a `]' must follow on the same line."
              "}")))
   "Regexp for an inline attribute block with a strict identifier start.")
 
+(defun carve--symbol-ends-at-p (pos)
+  "Return non-nil when a `:name:' symbol ends right before POS (C2-I-093).
+No letter or digit stands before its opening colon, and that colon is
+not escaped."
+  (save-excursion
+    (save-match-data
+      (goto-char pos)
+      (and (looking-back
+            (rx ":" (or (in "a-zA-Z0-9+")
+                        (seq (in "a-zA-Z0-9+-") (zero-or-more (in "a-zA-Z0-9_+-"))
+                             (in "a-zA-Z0-9_+")))
+                ":")
+            (line-beginning-position))
+           (progn (goto-char (match-beginning 0))
+                  (not (memq (get-char-code-property (or (char-before) ?\s)
+                                                     'general-category)
+                             '(Lu Ll Lt Lm Lo Nd Nl No))))
+           (zerop (% (- (point) (progn (skip-chars-backward "\\\\")
+                                       (point)))
+                     2))))))
+
 (defun carve--fontify-inline-attribute (limit)
   "Find an inline attribute block glued to a possible inline element before LIMIT."
   (catch 'found
@@ -1770,11 +1791,8 @@ and a `]' must follow on the same line."
                     "\\`[ \t]*\\(?:>[ \t]*\\)*" "" prefix))
              (marker "\\(?:[-*.]\\|[0-9]\\{1,9\\}[.)]\\|[a-zA-Z][.)]\\|[ivxlcdmIVXLCDM]+[.)]\\)"))
         (when (and (or (memq (char-before beg) '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?>))
-                       ;; A colon only as the end of a `:name:' symbol, which
-                       ;; no letter or digit stands right before.
-                       (string-match-p
-                        "\\(?:\\`\\|[^a-zA-Z0-9]\\):[a-zA-Z0-9+-][a-zA-Z0-9_+-]*:\\'"
-                        prefix)
+                       ;; A colon only as the end of a `:name:' symbol.
+                       (carve--symbol-ends-at-p beg)
                        (and (eq (char-before beg) ?|)
                             (string-match-p "\\`|" bare)
                             (string-match-p "\\`[ \t]*\\'" suffix))

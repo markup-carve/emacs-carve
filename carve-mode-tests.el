@@ -2731,11 +2731,13 @@ last part applies nothing (C2-B-254)."
   "A colon before an inline attribute block attaches it only as a `:name:' end.
 `:::{.x}' and `a::{.x}' are text with the braces in them (C2-B-119);
 `:smile:{.x}' is a symbol with a class."
-  (dolist (src '(":::{.x}\nbody\n:::\n" "a::{.x} b\n" "x :a:b:{.x}\n" "x:ok:{.x}\n"))
+  (dolist (src '(":::{.x}\nbody\n:::\n" "a::{.x} b\n" "x :a:b:{.x}\n" "x:ok:{.x}\n"
+                 ":ok-:{.x}\n" ":-:{.x}\n" "café:ok:{.x}\n" "\\:ok:{.x}\n"))
     (should-not (carve-test--face-includes
                  (carve-test--face-at src "{.x}")
                  'carve-attribute-face)))
-  (dolist (src '("x :smile:{.x} b\n" "x :+1:{.x} b\n" ":ok:{.x}\n" "x::ok:{.x}\n"))
+  (dolist (src '("x :smile:{.x} b\n" "x :+1:{.x} b\n" ":ok:{.x}\n" "x::ok:{.x}\n"
+                 ":a+:{.x}\n" ":+:{.x}\n" "\\\\:ok:{.x}\n"))
     (should (carve-test--face-includes
              (carve-test--face-at src "{.x}")
              'carve-attribute-face))))
