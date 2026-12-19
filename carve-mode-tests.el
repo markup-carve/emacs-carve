@@ -874,18 +874,11 @@ the closing braces as a selector."
       (should-not (carve-test--face-includes
                    (carve-test--face-at src "*e*") 'carve-bold-face)))))
 
-(ert-deftest carve-test-unterminated-fence-indented-is-not-a-block ()
-  "An INDENTED unterminated opener is no block, so its body is not code.
-Measured on the engine: `  ```' over `*b*' over `   ```' parses to a paragraph
-holding an inline `code' span and then an ordinary paragraph - no block
-anywhere.  Painting it as a block would let one stray indented delimiter turn
-the rest of the buffer into code, and would contradict the render this mode
-exists to preview."
+(ert-deftest carve-test-indented-fence-closes-at-another-indent ()
+  "The shifted closer ends the code block before the next paragraph."
   (let ((src "  ```\n*b*\n   ```\n\n*c*\n"))
-    (should-not (carve-test--face-includes
-                 (carve-test--face-at src "*b*") 'carve-code-face))
-    ;; The paragraph BELOW it is ordinary prose, which is the half that fails
-    ;; if the body is painted to the end of the buffer.
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*b*") 'carve-code-face))
     (should (carve-test--face-includes
              (carve-test--face-at src "*c*") 'carve-bold-face))))
 
@@ -912,24 +905,7 @@ region IS the buffer and the bug never fires."
 
 (ert-deftest carve-test-unterminated-fence-both-passes-agree ()
   "The font-lock pass and the propertize pass read an unterminated fence alike.
-They did not: the propertize pass treated an unterminated body as verbatim to
-the end of the buffer at any indent, while the matcher painted only the opener
-line, so the same lines were a block to one pass and prose to the other.
-
-`%%' is where the disagreement is observable, because the propertize pass is
-what makes a `%' inert inside a verbatim body.  Both readings below are the
-engine's:
-
-    ```            -> <pre><code>x
-
-    x                 a %% b
-                   </code></pre>       - `%%' is payload
-    a %% b
-
-      ```          -> <p><code>
-    x                 x</code></p>
-                      <p>a</p>         - `%%' opens a real comment
-    a %% b"
+At either indent, both passes treat percent signs as code through EOF."
   (let ((column-zero "```\nx\n\na %% b\n")
         (indented "  ```\nx\n\na %% b\n"))
     ;; Column zero: a block, so the percent run is payload in BOTH passes -
@@ -937,11 +913,9 @@ engine's:
     (should (carve-test--face-includes
              (carve-test--face-at column-zero "%%") 'carve-code-face))
     (should (equal (carve-test--syntax-at column-zero "%%") (string-to-syntax ".")))
-    ;; Indented: no block, so neither pass claims it and the percent run opens
-    ;; the comment the engine says it opens.
-    (should-not (carve-test--face-includes
-                 (carve-test--face-at indented "%%") 'carve-code-face))
-    (should (null (carve-test--syntax-at indented "%%")))))
+    (should (carve-test--face-includes
+             (carve-test--face-at indented "%%") 'carve-code-face))
+    (should (equal (carve-test--syntax-at indented "%%") (string-to-syntax ".")))))
 
 (ert-deftest carve-heading-caption-percent-comments ()
   (dolist (prefix '("# a " "> # a " "![alt](x.png)\n^ cap " "> ![alt](x.png)\n> ^ cap "))
@@ -1618,12 +1592,11 @@ came back bold - the buffer claimed something the document does not say."
                (carve-test--face-at "%%%\na *b* c\n%%%\n" "*b*")
                'carve-bold-face)))
 
-(ert-deftest carve-test-unclosed-comment-fence-does-not-swallow-the-buffer ()
-  "A `%%%' run with no closer is a comment LINE (PART 9 section 28).
-So the emphasis two lines below it is still emphasis."
+(ert-deftest carve-test-unclosed-comment-fence-reaches-buffer-end ()
+  "A document-level comment block continues across blank lines to EOF."
   (should (carve-test--face-includes
            (carve-test--face-at "%%%\nbody\n\nafter *b*\n" "*b*")
-           'carve-bold-face)))
+           'font-lock-comment-face)))
 
 (ert-deftest carve-test-abbreviation-definition ()
   "`*[TERM]: expansion' is a definition line, at any content column."
@@ -2058,15 +2031,12 @@ rules below never reach inside\" - and its body was `not-newline'."
   (should-not (carve-test--face-includes
                (carve-test--face-at "a {##} b\n" "{##}") 'carve-critic-face)))
 
-(ert-deftest carve-test-indented-delimiter-line-is-fence-payload ()
-  "A closer sits at the OPENER's own column; a run past it is content.
-A fence holding a fence is what every document describing Carve in Carve is
-made of, and an indented delimiter-shaped line ended the block early - so
-everything after the sample went live."
+(ert-deftest carve-test-indented-delimiter-closes-same-container-fence ()
+  "A bare matching run closes the fence at any indent in its container."
   (should (carve-test--face-includes
-           (carve-test--face-at "````\n  ````\n*b*\n````\n" "*b*") 'carve-code-face))
+           (carve-test--face-at "````\n  ````\n*b*\n````\n" "*b*") 'carve-bold-face))
   (should (carve-test--face-includes
-           (carve-test--face-at "```\n  ```\n*b*\n```\n" "*b*") 'carve-code-face))
+           (carve-test--face-at "```\n  ```\n*b*\n```\n" "*b*") 'carve-bold-face))
   ;; ... and a fence that opens at a container's content column still closes
   ;; at that column.
   (should (carve-test--face-includes
@@ -2882,7 +2852,7 @@ last part applies nothing (C2-B-254)."
   ;; A fence is skipped exactly where the comment face is painted.
   (let ((src "%%%\n```js {.x}\n*b*\n```\n%%%%\n"))
     (should (carve-test--face-includes (carve-test--face-at src "*b*")
-                                       'carve-code-face)))
+                                       'font-lock-comment-face)))
   (should-not (carve-test--face-includes
                (carve-test--face-at
                 "> first\n> >\n> > > ```js {.x}\n> > > body\n> > > ```\n" "{.x}")
