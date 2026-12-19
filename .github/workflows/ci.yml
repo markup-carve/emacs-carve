@@ -97,7 +97,7 @@ jobs:
       - name: Install the published Carve CLI
         run: |
           npm install --global --prefix "$RUNNER_TEMP/carve-cli" \
-            @markup-carve/carve@0.2.0
+            @markup-carve/carve@0.2.3
           echo "$RUNNER_TEMP/carve-cli/bin" >> "$GITHUB_PATH"
       - name: Run the CLI tests
         env:
