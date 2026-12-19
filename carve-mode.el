@@ -388,7 +388,7 @@ During REPLAY a padded task box still leaves an ordinary list item."
       (cond
        ((looking-at "\\[\\^") (bolp))
        ((looking-at ": ") (carve--description-line-p))
-       ((looking-at "\\. \\. ") nil)
+       ((looking-at (rx "." (* (regexp carve--marker-attribute-re)) (+ " ") ". ")) nil)
        ((looking-at (rx (group (+ (in "a-zA-Z"))) (group (in ".)"))))
         (let* ((word (match-string 1))
                (upper (equal word (upcase word)))
@@ -1051,17 +1051,35 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
 
 (defvar-local carve--host-cache nil
   "Continuation columns and line block width by prefix and line.")
-(defun carve--invalidate-hosts (beg _end _len)
-  "Keep continuation state through the beginning of the line edited at BEG."
-  (when carve--host-cache
-    (let ((start (save-excursion (goto-char beg) (line-beginning-position))))
-      (maphash (lambda (key _state)
-                 (when (>= (car key) start) (remhash key carve--host-cache)))
-               carve--host-cache))))
+(defvar-local carve--host-lines nil
+  "Cache keys indexed by physical line start for suffix invalidation.")
+
+(defun carve--remember-host (pos host state)
+  "Store STATE for HOST at POS and index the key for edits."
+  (unless carve--host-lines (setq carve--host-lines (make-hash-table :test 'eql)))
+  (let ((key (cons pos host)))
+    (unless (gethash key carve--host-cache)
+      (push key (gethash pos carve--host-lines)))
+    (puthash key state carve--host-cache)))
+
+(defun carve--invalidate-hosts (beg _end)
+  "Invalidate the suffix from BEG while old line positions are still valid."
+  (when (and carve--host-lines (> (hash-table-count carve--host-lines) 0))
+    (save-excursion
+      (save-restriction
+        (widen)
+        (goto-char beg)
+        (beginning-of-line)
+        (let ((more t))
+          (while more
+            (dolist (key (gethash (point) carve--host-lines))
+              (remhash key carve--host-cache))
+            (remhash (point) carve--host-lines)
+            (setq more (and (not (eobp)) (zerop (forward-line 1))))))))))
 
 (defun carve--replay-markers (base columns state)
   "Read body markers relative to BASE, extending COLUMNS under STATE."
-  (when (and (not (eq (cadr state) 'prose))
+  (when (and (not (memq (cadr state) '(prose definition)))
              (carve--ordered-interruption-p state (- (current-column) base)))
     (while (and (looking-at carve--fence-item-re)
                 (carve--valid-body-prefix-p t)
@@ -1078,7 +1096,11 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
 
 (defun carve--replay-content (state base pad)
   "Read content at PAD from BASE with the prior container STATE."
-  (let* ((lazy (and (cadr state) (memq (carve--line-kind) '(text opener caption))))
+  (let* ((kind (carve--line-kind))
+         (definition (looking-at (rx (or ": " "[^"))))
+         (lazy (and (cadr state)
+                    (or (memq kind '(text opener caption))
+                        (and (eq kind 'marker) (memq (cadr state) '(prose definition))))))
          (columns (if lazy (cddr state)
                     (seq-drop-while (lambda (n) (> n pad)) (cddr state))))
          (active (carve--replay-markers base columns state))
@@ -1087,7 +1109,10 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
          (paragraph (and (not width)
                          (not (looking-at (rx (or "```" "%%%" "> " ":: " "---"))))
                          (or lazy (eq (carve--line-kind) 'text))
-                         (if active 'item 'prose))))
+                         (cond ((null active) 'prose)
+                               ((or definition (and lazy (eq (cadr state) 'definition)))
+                                'definition)
+                               (t 'item)))))
     (cons width (cons paragraph active))))
 
 (defun carve--enter-replay-host (host)
@@ -1111,10 +1136,12 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
            (pad (progn (skip-chars-forward " \t") (- (current-column) base))))
       (cond
        ((eolp) (cons (car state) (cons nil (cddr state))))
-       ((carve--line-block-width state pad)
+       ((or (carve--line-block-width state pad)
+            (and (car state) (eq (cadr state) 'stanza) (eq (carve--line-kind) 'text)))
         (if (and (looking-at (rx (group (+ ":")) (* (in " \t")) line-end))
                  (>= (length (match-string 1)) (car state)))
-            (cons nil (cdr state)) state))
+            (cons nil (cons nil (cddr state)))
+          (cons (car state) (cons 'stanza (cddr state)))))
        ((looking-at "%%\\(?:[^%]\\|$\\)") state)
        (t (carve--replay-content state base pad))))))
 
@@ -1136,7 +1163,7 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
         (setq state (or (carve--next-host-state host state) '(nil)))
         (goto-char (cdr line))
         (forward-line 1)
-        (puthash (cons (point) host) state carve--host-cache))
+        (carve--remember-host (point) host state))
       state)))
 
 (defun carve--fence-host (opener)
@@ -1199,7 +1226,7 @@ A comment CLOSER can occur after only some of the markers."
       (when (> (line-beginning-position) start)
         (unless carve--host-cache
           (setq carve--host-cache (make-hash-table :test 'equal)))
-        (puthash (cons (line-beginning-position) 'opaque) start carve--host-cache)))))
+        (carve--remember-host (line-beginning-position) 'opaque start)))))
 
 (defun carve--fence-end (opener run)
   "Find the end of RUN at OPENER and remember which lines are opaque."
@@ -1702,14 +1729,16 @@ was left live here, so an emphasis run after an unclosed backtick colored."
                         (goto-char beg)
                         (/= 0 (logand 1 (skip-chars-backward "\\\\"))))))
         (unless (or delimiter escaped (carve--in-fence-body-p beg))
-          (let* ((paragraph (if (save-match-data (carve--owning-line-block beg))
+          (let* ((verse (save-match-data (carve--owning-line-block beg)))
+                 (paragraph (if verse
                                 (min limit (line-end-position))
                               (carve--prose-end limit)))
                  (close (carve--closing-backtick-run open-end paragraph len))
                  (end (if close (min limit (+ close len)) paragraph)))
-            (goto-char end)
-            (set-match-data (list beg end beg end))
-            (throw 'done t)))))
+            (when (or close (not verse))
+              (goto-char end)
+              (set-match-data (list beg end beg end))
+              (throw 'done t))))))
     nil))
 
 (defun carve--fontify-delimited-run (open close min-content limit)
@@ -3320,17 +3349,17 @@ can reach."
         (while (progn (skip-chars-forward " \t")
                       (looking-at (rx (or "> " (regexp carve--fence-item-re)))))
           (let ((end (match-end 0)))
-            (when (carve--line-block-width (carve--prior-host-state (reverse host))
+            (when (carve--line-block-width (carve--prior-host-state host)
                                            (- (current-column) base))
               (throw 'invalid nil))
             (if (eq (char-after) ?>)
-                (progn (push 'quote host)
+                (progn (setq host (carve--fence-host end))
                        (setq base (save-excursion (goto-char end) (current-column))))
               (when (or (not (carve--valid-body-prefix-p))
                         (and (not item)
-                             (or (eq (cadr (carve--prior-host-state (reverse host))) 'prose)
+                             (or (memq (cadr (carve--prior-host-state host)) '(prose definition))
                                  (not (carve--ordered-interruption-p
-                                       (carve--prior-host-state (reverse host))
+                                       (carve--prior-host-state host)
                                        (- (current-column) base))))))
                 (throw 'invalid nil))
               (setq item t))
@@ -3781,7 +3810,7 @@ and a prefix argument prompts for FORMAT.  CLI errors are shown in the
   (when (boundp 'outline-search-function)
     (setq-local outline-search-function #'carve--outline-search))
   (add-hook 'after-change-functions #'carve--verbatim-invalidate nil t)
-  (add-hook 'after-change-functions #'carve--invalidate-hosts nil t)
+  (add-hook 'before-change-functions #'carve--invalidate-hosts nil t)
   (setq-local paragraph-start carve--paragraph-start)
   (setq-local paragraph-separate carve--paragraph-separate)
   (setq-local fill-paragraph-function #'carve-fill-paragraph)

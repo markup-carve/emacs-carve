@@ -3126,3 +3126,16 @@ last part applies nothing (C2-B-254)."
     (ert-info (src)
       (should (carve-test--face-includes
                (carve-test--face-at src "*body*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-lazy-fence-marker-context ()
+  "A lazy marker stays prose until the paragraph ends."
+  (dolist (src '("text\n- item\n- %%%\n  *body*\n*out*"
+                 "- > one\n  > - %%%\n  >   *body*\n*out*"
+                 ":: term\n: description\n- %%%\n  *body*\n*out*"
+                 "[^n]: note\n- %%%\n  *body*\n*out*"
+                 ".  . %%%\n      *body*\n*out*"
+                 "::: |\n`code\nend` *body*\n:::"
+                 "- ::: |\n  stanza\nlazy\n  %%%\n  *hidden*\n  :::\n  *body*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*body*") 'carve-bold-face)))))
