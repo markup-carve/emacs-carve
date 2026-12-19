@@ -2754,6 +2754,17 @@ last part applies nothing (C2-B-254)."
            'carve-attribute-face))
   (should (carve-test--face-includes
            (carve-test--face-at "a [x]{.a}{.b} t\n" "{.b}")
+           'carve-attribute-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at "a [text]{.a k=v{.b}{.c} t\n" "{.c}")
+           'carve-attribute-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at "| a | b |{.c}{:de}\n" "{:de}")
+           'carve-attribute-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at
+            (concat "a [x]" (apply #'concat (make-list 700 "{.a}")) " t\n")
+            "{.a}")
            'carve-attribute-face)))
 
 (ert-deftest carve-test-rejected-attribute-block-keeps-an-inner-one ()
