@@ -287,12 +287,6 @@ the author did not type."
   :group 'carve)
 
 
-(defconst carve--comment-fence-re
-  (rx line-start (zero-or-more (in " \t"))
-      (group "%%" (one-or-more "%"))
-      (zero-or-more not-newline) line-end)
-  "Match a line that opens or closes a `%%%\\=' comment fence.")
-
 (defconst carve--blank-line-re
   (rx line-start (zero-or-more (in " \t")) line-end)
   "Match a line with no content.")
@@ -331,6 +325,12 @@ the author did not type."
       (zero-or-more (or "> " (seq (regexp carve--list-marker-re) " "))
                     (zero-or-more (in " \t"))))
   "Quote and item prefixes leading to a possible fence.")
+
+(defconst carve--comment-fence-re
+  (rx (regexp carve--fence-prefix-re)
+      (group "%%" (one-or-more "%"))
+      (zero-or-more not-newline) line-end)
+  "Match a line that opens or closes a `%%%\\=' comment fence.")
 
 (defconst carve--verbatim-fence-re
   (rx (regexp carve--fence-prefix-re)
@@ -919,23 +919,16 @@ directly above (C2-B-232, C2-B-233)."
                 (setq carve--verbatim-open beg)
                 (goto-char (point-max)))))
            ((looking-at ":::") (carve--scan-div))
-           ((and (looking-at carve--verbatim-fence-re)
-                 (carve--fence-line-opens-p))
+           ((or (and (looking-at carve--verbatim-fence-re)
+                     (carve--fence-line-opens-p))
+                (and (looking-at carve--comment-fence-re)
+                     (save-match-data (carve--active-prefix-p))))
             (let ((beg (point))
                   (end (carve--fence-end (match-beginning 1) (match-string 1))))
               (push (cons beg (cdr end)) carve--verbatim-cache)
               (when (= (car end) (point-max))
                 (setq carve--verbatim-open beg))
-              (goto-char (cdr end))))
-           ((looking-at carve--comment-fence-re)
-            (let* ((fence (match-string 1))
-                   (beg (point))
-                   ;; At least the opener's length and bare (C2-B-109).
-                   (closer-re (concat "^[ \t]*" fence "%*[ \t]*$")))
-              (end-of-line)
-              ;; Nothing below an unclosed one opens a block.
-              (when (re-search-forward closer-re nil 'move)
-                  (push (cons beg (match-end 0)) carve--verbatim-cache)))))
+              (goto-char (cdr end)))))
           (forward-line 1))
         (setq carve--verbatim-scanned (max pos (min (point) (point-max))))))))
 
@@ -1052,10 +1045,14 @@ A container end acts as an empty closer on the last owned line."
       (goto-char opener)
       (forward-line 1)
       (let ((host (carve--fence-host opener))
+            (comment (eq (aref run 0) ?%))
             (bare (concat "[ \t]*" run (substring run 0 1) "*[ \t]*$")))
         (catch 'end
           (while (not (eobp))
             (let ((start (point)))
+              ;; A bare comment closer can omit enclosing marks (C2-B-109).
+              (when (and comment (looking-at bare))
+                (throw 'end (cons start (line-end-position))))
               (unless (carve--enter-host host)
                 (throw 'end (cons (1- start) (1- start))))
               (when (looking-at bare)
@@ -1099,18 +1096,9 @@ stepped over whole: a fence in it is comment."
                 (carve--search-outside-metadata carve--fence-or-comment-re limit))
       (cond
        ((match-beginning 1) (setq found (carve--fence-line-opens-p)))
-       ;; The closer of a block the region starts inside.
-       ((let ((block (save-match-data
-                       (carve--verbatim-region-at (match-beginning 0)))))
-          (and block (< (car block) (match-beginning 0)))))
-       ;; The closer `carve--fontify-comment-blocks' pairs, so what this
-       ;; skips is what that paints; an unclosed run is one comment line.
-       (t (let ((closer-re (concat "^[ \t]*" (regexp-quote (match-string 2))
-                                   "[^%\n]*$")))
-            (end-of-line)
-            (let ((here (point)))
-              (unless (re-search-forward closer-re limit t)
-                (goto-char here)))))))
+       ((save-match-data (carve--active-prefix-p))
+        (let ((end (carve--fence-end (match-beginning 2) (match-string 2))))
+          (goto-char (min limit (cdr end)))))))
     found))
 
 (defun carve--fontify-fenced-blocks (limit)
@@ -1323,35 +1311,19 @@ returns nil, so font-lock itself applies nothing."
   nil)
 
 (defun carve--fontify-comment-blocks (limit)
-  "Search for a `%%%\'-fenced comment block between point and LIMIT.
-Group 1 is the whole block, opener and closer included.
-
-THE BODY OF A COMMENT FENCE IS NOT CARVE.  The syntax table makes each
-`%%%\' line a comment to end of line, which left the lines BETWEEN them
-ordinary text: `*b*\' inside a comment block came back bold, so the buffer
-claimed an emphasis run inside a block that renders nothing.  A per-line
-rule cannot see the pairing, so this walks it the way the fenced-code
-matcher does.
-
-THE CLOSER IS AN EXACT LENGTH MATCH, not the code fence\'s at-least-as-long
-\(spec PART 9 section 2\), and an UNCLOSED opener is a plain comment line
-\(section 28\) - so a run with no closer is left to the line rule rather
-than swallowing the rest of the buffer."
-  (catch 'done
+  "Search for a comment block before LIMIT, preserving quote markers."
+  (catch 'found
     (while (carve--search-outside-metadata carve--comment-fence-re limit)
-      (let* ((fence (match-string 1))
-             (opener-beg (match-beginning 1))
-             (closer-re (concat "^[ \t]*" (regexp-quote fence) "[^%\n]*$")))
-        ;; A `%%%' in a code body is code; the fence matcher ran first.
-        (when (and (not (let ((face (get-text-property opener-beg 'face)))
-                          (if (listp face)
-                              (memq 'carve-code-face face)
-                            (eq face 'carve-code-face))))
-                   (re-search-forward closer-re limit t))
-          (set-match-data (list opener-beg (match-end 0)
-                                opener-beg (match-end 0)))
-          (throw 'done t))
-        (end-of-line)))
+      (let* ((beg (match-beginning 1))
+             (face (get-text-property beg 'face)))
+        (unless (or (memq 'carve-code-face (if (listp face) face (list face)))
+                    (not (save-match-data (carve--active-prefix-p))))
+          (let ((end (min limit (cdr (carve--fence-end beg (match-string 1))))))
+            (carve--paint-quote-markers (min end (1+ (line-end-position)))
+                                        end (carve--quote-depth))
+            (goto-char end)
+            (set-match-data (list beg end beg end))
+            (throw 'found t)))))
     nil))
 
 (defconst carve--hyphen-run-re
@@ -3182,7 +3154,8 @@ fence-shaped line ends it because a fence opens a block wherever it stands."
                           (carve--fence-line-opens-p)))
                 (not (and (looking-at carve--div-boundary-re)
                           (carve--active-prefix-p)))
-                (not (looking-at carve--comment-fence-re))
+                (not (and (looking-at carve--comment-fence-re)
+                          (carve--active-prefix-p)))
                 (not (carve--metadata-end)))
       (forward-line 1))
     (min (point) limit)))
@@ -3214,7 +3187,11 @@ to the end of its paragraph."
           (forward-line 1)))
        ;; The body of a comment fence is a comment already, so a `%%' inside
        ;; it opening one more changes nothing about how it reads.
-       ((looking-at carve--comment-fence-re) (forward-line 1))
+       ((and (looking-at carve--comment-fence-re)
+             (save-match-data (carve--active-prefix-p)))
+        (goto-char (min end (cdr (carve--fence-end (match-beginning 1)
+                                                   (match-string 1)))))
+        (forward-line 1))
        ((looking-at carve--blank-line-re) (forward-line 1))
        (t (let ((stop (carve--prose-end end)))
             (carve--propertize-prose (point) stop)

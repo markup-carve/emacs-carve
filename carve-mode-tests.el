@@ -2990,3 +2990,14 @@ last part applies nothing (C2-B-254)."
       (when (nth 2 row)
         (should (carve-test--face-includes
                  (carve-test--face-at src (nth 2 row)) 'carve-bold-face))))))
+
+(ert-deftest carve-test-comment-container-ownership ()
+  "Comment bodies hide code and attributes until a bare closer (#111)."
+  (dolist (close '("> %%%" "> %%%%" "%%%%"))
+    (let ((src (concat "> %%%\n> ```js {.x}\n" close "\n> *outside*\n")))
+      (dolist (token '("```" "{.x}"))
+        (should (eq (carve-test--face-at src token) 'font-lock-comment-face)))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*outside*") 'carve-bold-face))))
+  (let ((src "> > %%%%\n> > %%%\n> > %%%% text\n> > *hidden*\n> > %%%%%\n"))
+    (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))))
