@@ -1219,7 +1219,9 @@ prose: the trailing brace does the anchoring."
   (should (carve-test--face-includes
            (carve-test--face-at "{:toolongtag}\npara\n" "{:toolongtag}")
            'carve-attribute-face))
-  (should-not (carve-test--face-at "[x]{:too_long} t\n" "{:too_long}")))
+  (should-not (carve-test--face-at "[x]{:too_long} t\n" "{:too_long}"))
+  (should-not (carve-test--face-at "[x]{:toolongtag :too_long} t\n" "{:toolongtag"))
+  (should-not (carve-test--face-at "[x]{:toolongtag\t.x} t\n" "{:toolongtag")))
 
 (ert-deftest carve-test-inline-attribute-block-does-not-cross-a-line ()
   "An inline attribute block may not span lines.

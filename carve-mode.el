@@ -605,7 +605,7 @@ or at the start of the document it is prose too."
 The tag is empty or runs of letters and digits joined by single hyphens;
 0.2 sets no length on a run.")
 
-(defconst carve--attribute-block-rx
+(defconst carve--attribute-item-rx
   (let* ((name '(one-or-more (in "a-zA-Z0-9_-")))
          (key '(seq (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-"))))
          ;; A bare key does not start with `_' (C2-I-031).
@@ -616,16 +616,19 @@ The tag is empty or runs of letters and digits joined by single hyphens;
                          ,q)))
          (value `(or ,(funcall quoted "\"") ,(funcall quoted "'")
                      (one-or-more (not (in " \t\"'\\|}\n")))))
-         (lang-item carve--language-item-rx)
-         (item `(or ,lang-item
-                    (seq (in ".#") ,name)
-                    (seq ,key "=" ,value)
-                    ,bare-key)))
-    ;; Spaces only and one line (C2-I-028): a tab or a line break inside the
-    ;; braces makes it no attribute block.
-    `(seq "{" (zero-or-more " ") ,item
-          (zero-or-more (seq (one-or-more " ") ,item))
-          (zero-or-more " ") "}"))
+         (lang-item carve--language-item-rx))
+    `(or ,lang-item
+         (seq (in ".#") ,name)
+         (seq ,key "=" ,value)
+         ,bare-key))
+  "The `rx' form of one part of an attribute block (C2-I-029 to C2-I-033).")
+
+(defconst carve--attribute-block-rx
+  ;; Spaces only and one line (C2-I-028): a tab or a line break inside the
+  ;; braces makes it no attribute block.
+  `(seq "{" (zero-or-more " ") ,carve--attribute-item-rx
+        (zero-or-more (seq (one-or-more " ") ,carve--attribute-item-rx))
+        (zero-or-more " ") "}")
   "The `rx' form of one valid attribute block (C2-I-028 to C2-I-034).")
 
 (defconst carve--attribute-line-re
@@ -1748,15 +1751,8 @@ and a `]' must follow on the same line."
 ;;;; Font-lock keywords
 
 (defconst carve--inline-attribute-re
-  (let ((lang-item carve--language-item-rx))
-    (rx-to-string
-     `(group "{" (or (seq (in ".#") (in "a-zA-Z_")
-                          (zero-or-more (not (in "}{\n"))))
-                     (seq ,lang-item
-                          (opt (seq (one-or-more (in " \t"))
-                                    (one-or-more (not (in "}{\n")))))))
-             "}")))
-  "Regexp for an inline attribute block with a strict identifier start.")
+  (rx-to-string `(group ,carve--attribute-block-rx))
+  "Regexp for a valid inline attribute block (C2-I-028 to C2-I-034).")
 
 (defun carve--symbol-ends-at-p (pos)
   "Return non-nil when a `:name:' symbol ends right before POS (C2-I-093).
