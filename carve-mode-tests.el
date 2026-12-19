@@ -3228,3 +3228,19 @@ last part applies nothing (C2-B-254)."
     (ert-info (src)
       (should (carve-test--face-includes
                (carve-test--face-at src "*visible*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-replay-after-container-changes ()
+  "Replay explicit closers, nested quotes and ordinary prose in context."
+  (dolist (src '("- ```\n  a\n  ```\n%% note\n  ```\n  code\n*visible*"
+                 "- ::: note\n  text\n  - %%%\n    *visible*\n  :::"
+                 "x\n\n---\n- %%%\n  *visible*"
+                 "^ cap\n- %%%\n  *visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (dolist (src '("- > quote\n  - %%%\n    *hidden*\n  *visible*"
+                 "> - > text\n>   > %%%\n>   > *hidden*\n*visible*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face)))))

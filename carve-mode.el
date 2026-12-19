@@ -1093,7 +1093,7 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
 (defun carve--lazy-body-marker-p (state pad)
   "Check whether a marker at PAD continues the paragraph in STATE."
   (or (eq (cadr state) 'prose)
-      (and (consp (cadr state)) (or (not (nth 2 state)) (>= pad (nth 2 state))))
+      (and (consp (cadr state)) (not (nth 2 state)))
       (and (eq (cadr state) 'item) (looking-at "\\[\\^"))
       (and (eq (cadr state) 'definition)
            (< pad (or (nth 2 state) 1))
@@ -1117,24 +1117,33 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
   "Return the line block width in STATE if PAD still belongs to it."
   (and (>= pad (or (nth 2 state) 0)) (car state)))
 
-(defun carve--paragraph-content-p ()
-  "Return non-nil for prose after optional quote markers."
+(defun carve--caption-position-p ()
+  "Return non-nil on the line directly below a caption host."
   (save-excursion
-    (while (looking-at "> ")
-      (forward-char 2)
-      (skip-chars-forward " \t")
-      (while (and (looking-at carve--fence-item-re) (carve--valid-body-prefix-p t))
-        (goto-char (match-end 0))
-        (skip-chars-forward " \t")))
-    (and (not (eolp))
-         (not (looking-at carve--metadata-closer-re))
-         (eq (carve--line-kind) 'text))))
+    (beginning-of-line)
+    (and (zerop (forward-line -1)) (looking-at carve--caption-host-re))))
+
+(defun carve--paragraph-quote-depth ()
+  "Return quote depth for paragraph content, or nil for another block."
+  (save-excursion
+    (let ((depth 0))
+      (while (looking-at "> ")
+        (setq depth (1+ depth))
+        (forward-char 2)
+        (skip-chars-forward " \t")
+        (while (and (looking-at carve--fence-item-re) (carve--valid-body-prefix-p t))
+          (goto-char (match-end 0))
+          (skip-chars-forward " \t")))
+      (and (not (eolp))
+           (or (eq (carve--line-kind) 'text)
+               (and (eq (carve--line-kind) 'caption) (not (carve--caption-position-p))))
+           depth))))
 
 (defun carve--replay-content (state base pad)
   "Read content at PAD from BASE with the prior container STATE."
   (let* ((kind (carve--line-kind))
          (definition (looking-at (rx (or ": " "[^"))))
-         (lazy (and (cadr state) (not (integerp (cadr state)))
+         (lazy (and (cadr state) (not (eq (cadr state) 'div)) (not (integerp (cadr state)))
                     (not (and (consp (cadr state))
                               (looking-at (rx (+ ">" (* (in " \t"))) line-end))))
                     (or (memq kind '(text opener caption))
@@ -1146,20 +1155,22 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
          (active (carve--replay-markers base columns state))
          (width (and (looking-at (rx (group (>= 3 ?:)) (+ " ") "|"))
                      (length (match-string 1))))
+         (depth (carve--paragraph-quote-depth))
          (paragraph (if (and (not lazy)
+                             (or (not (eq (char-after) ?^)) (carve--caption-position-p))
                              (looking-at (rx (or (** 1 6 ?#) (** 1 6 ?=) "::" "^")
                                              (+ " ") (not (in " \t\n")))))
                         (- (current-column) base)
                       (and (not width)
-                         (or lazy (carve--paragraph-content-p))
+                         (or lazy depth)
                          (cond ((and lazy (consp (cadr state))) (cadr state))
-                               ((and (not lazy) (looking-at carve--quote-prefix-re))
-                                (cons 'quote (seq-count (lambda (c) (eq c ?>))
-                                                        (match-string 0))))
-                               ((null active) 'prose)
+                               ((and (not lazy) depth (> depth 0)) (cons 'quote depth))
+                               ((or (null active) (eq (cadr state) 'div)) 'prose)
                                ((or definition (and lazy (eq (cadr state) 'definition)))
                                 'definition)
                                (t 'item))))))
+    (when (and active (not width) (looking-at (rx (>= 3 ?:) (* " ") (not (in " \t\n:")))))
+      (setq paragraph 'div))
     (cons width (cons paragraph active))))
 
 (defun carve--enter-replay-host (host)
@@ -1196,7 +1207,7 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
        ((looking-at "%%\\(?:[^%]\\|$\\)")
         (if (not (save-excursion
                    (and (zerop (forward-line -1))
-                        (gethash (cons (point) 'opaque) carve--host-cache))))
+                        (gethash (cons (point) 'implicit) carve--host-cache))))
             state
           (cons nil (cons nil (seq-drop-while (lambda (n) (> n pad)) (cddr state))))))
        (t (carve--replay-content state base pad))))))
@@ -1208,9 +1219,18 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
   (save-excursion
     (beginning-of-line)
     (carve--verbatim-scan (point))
-    (let (lines state)
+    (let ((quoted (memq 'quote host)) lines state nearest)
       (while (and (not (setq state (gethash (cons (point) host) carve--host-cache)))
-                  (zerop (forward-line -1)))
+                  (zerop (forward-line -1))
+                  (or (not quoted)
+                      (and (not (looking-at "[ \t]*$"))
+                           (or (and nearest (<= nearest (point)))
+                               (setq nearest
+                                     (save-excursion
+                                       (end-of-line)
+                                       (and (re-search-backward ">\\|^[ \t]*$" nil t)
+                                            (eq (char-after) ?>)
+                                            (line-beginning-position))))))))
         (let ((last (point)))
           (goto-char (or (gethash (cons last 'opaque) carve--host-cache) last))
           (push (cons (point) last) lines)))
@@ -1291,6 +1311,12 @@ A comment CLOSER can occur after only some of the markers."
   (let* ((tab-width 4)
          (end (carve--scan-fence-end opener run)))
     (carve--record-opaque opener (cdr end))
+    (when (= (car end) (cdr end))
+      (save-excursion
+        (goto-char (cdr end))
+        (unless carve--host-cache
+          (setq carve--host-cache (make-hash-table :test 'equal)))
+        (carve--remember-host (line-beginning-position) 'implicit t)))
     end))
 
 (defun carve--scan-fence-end (opener run)
