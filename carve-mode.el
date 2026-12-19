@@ -320,9 +320,14 @@ the author did not type."
       (one-or-more ">" (or " " line-end) (zero-or-more (in " \t"))))
   "One or more block quote markers at the start of a line.")
 
+(defconst carve--fence-item-re
+  (rx (regexp carve--list-marker-re) " "
+      (opt (zero-or-more " ") "[" (in ?\s ?x ?X ?_ ?- ?> ??) "]" " "))
+  "A candidate item prefix including an optional task marker.")
+
 (defconst carve--fence-prefix-re
   (rx line-start (zero-or-more (in " \t"))
-      (zero-or-more (or "> " (seq (regexp carve--list-marker-re) " "))
+      (zero-or-more (or "> " (regexp carve--fence-item-re))
                     (zero-or-more (in " \t"))))
   "Quote and item prefixes leading to a possible fence.")
 
@@ -1000,6 +1005,32 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
       (group (not (in " \t\n")) (zero-or-more not-newline)) line-end)
   "Match a heading line: `=' or `#' markers (C2-B-151, C2-B-152).")
 
+(defun carve--item-width ()
+  "Return the structural marker width including its required separator."
+  (save-excursion
+    (let ((beg (point)))
+      (skip-chars-forward "^ {\t\n")
+      (+ (- (point) beg)
+         (if (and (eq (char-before) ?.) (looking-back "[a-zA-Z]\\." beg)) 2 1)))))
+
+(defun carve--enclosing-item (host indent)
+  "Find a preceding item in HOST that can own a line at INDENT."
+  (save-excursion
+    (catch 'width
+      (while (zerop (forward-line -1))
+        (unless (or (looking-at carve--blank-line-re) (carve--enter-host host))
+          (throw 'width nil))
+        (let ((base (current-column)))
+          (skip-chars-forward " \t")
+          (unless (eolp)
+            (let ((pad (- (current-column) base)))
+              (when (< pad indent)
+                (throw 'width
+                       (when (looking-at carve--marker-line-re)
+                         (let ((width (+ pad (carve--item-width))))
+                           (and (<= width indent) width)))))))))
+      nil)))
+
 (defun carve--fence-host (opener)
   "Return the continuation requirements before OPENER, outermost first.
 Each quote needs its marker and each item needs its content column,
@@ -1014,17 +1045,25 @@ measured from the preceding marker."
          ((looking-at "> ")
           (forward-char 2)
           (push 'quote host))
-         ((looking-at (concat carve--list-marker-re " +"))
-          (goto-char (match-end 0))
-          (push (- (current-column) base) host))
-         (t (goto-char opener)))
+         ((looking-at carve--fence-item-re)
+          (let ((end (match-end 0)))
+            (push (+ (- (current-column) base) (carve--item-width)) host)
+            (goto-char end)))
+         (t
+          (let* ((indent (- (current-column) base))
+                 (item (and (>= indent 2)
+                            (carve--enclosing-item (reverse host) indent))))
+            (when item (push item host)))
+          (goto-char opener)))
         (setq base (current-column)))
       (nreverse host))))
 
-(defun carve--enter-host (host)
-  "Advance past HOST on this line and return non-nil if it owns the line."
+(defun carve--enter-host (host &optional closer)
+  "Advance past HOST on this line and return non-nil if it owns the line.
+A comment CLOSER can occur after only some of the markers."
   (catch 'outside
     (dolist (part host)
+      (when (and closer (looking-at closer)) (throw 'outside t))
       (if (eq part 'quote)
           (progn
             (skip-chars-forward " \t")
@@ -1050,10 +1089,7 @@ A container end acts as an empty closer on the last owned line."
         (catch 'end
           (while (not (eobp))
             (let ((start (point)))
-              ;; A bare comment closer can omit enclosing marks (C2-B-109).
-              (when (and comment (looking-at bare))
-                (throw 'end (cons start (line-end-position))))
-              (unless (carve--enter-host host)
+              (unless (carve--enter-host host (and comment bare))
                 (throw 'end (cons (1- start) (1- start))))
               (when (looking-at bare)
                 (throw 'end (cons (point) (line-end-position)))))
@@ -1319,10 +1355,12 @@ returns nil, so font-lock itself applies nothing."
         (unless (or (memq 'carve-code-face (if (listp face) face (list face)))
                     (not (save-match-data (carve--active-prefix-p))))
           (let ((end (min limit (cdr (carve--fence-end beg (match-string 1))))))
+            ;; Replace the syntax table's line-comment delimiter faces too.
+            (put-text-property beg end 'face 'font-lock-comment-face)
             (carve--paint-quote-markers (min end (1+ (line-end-position)))
                                         end (carve--quote-depth))
             (goto-char end)
-            (set-match-data (list beg end beg end))
+            (set-match-data (list beg end))
             (throw 'found t)))))
     nil))
 
@@ -1490,16 +1528,11 @@ its place."
                   (throw 'done t))))))))
     nil))
 
-(defun carve--in-quoted-fence-body-p (pos)
-  "Non-nil when POS is on a quoted line inside a fence body.
-A quote can end such a fence without a closer, so the prose walk does
-not stop at its end, and a run in the body would pair past it."
-  (save-excursion
-    (save-match-data
-      (goto-char pos)
-      (and (> (carve--quote-depth) 0)
-           (let ((block (carve--verbatim-region-at pos)))
-             (and block (< (car block) (line-beginning-position))))))))
+(defun carve--in-fence-body-p (pos)
+  "Return non-nil if POS already belongs to a fontified opaque block."
+  (let ((face (get-text-property pos 'face)))
+    (seq-intersection (if (listp face) face (list face))
+                      '(carve-code-face font-lock-comment-face))))
 
 (defun carve--fontify-code-span (limit)
   "Search for a verbatim backtick run between point and LIMIT.
@@ -1536,7 +1569,7 @@ was left live here, so an emphasis run after an unclosed backtick colored."
              (escaped (save-excursion
                         (goto-char beg)
                         (/= 0 (logand 1 (skip-chars-backward "\\\\"))))))
-        (unless (or delimiter escaped (carve--in-quoted-fence-body-p beg))
+        (unless (or delimiter escaped (carve--in-fence-body-p beg))
           (let* ((paragraph (carve--prose-end limit))
                  (close (carve--closing-backtick-run open-end paragraph len))
                  (end (if close (min limit (+ close len)) paragraph)))
@@ -2112,8 +2145,7 @@ Without one the line is paragraph text, inside a quote or out of it."
     ;; makes the BODY one.  Kept beside the code fence and for the same reason:
     ;; both hold a payload that is not Carve, and an inline rule reaching into
     ;; either paints a claim the document does not make.
-    (carve--fontify-comment-blocks
-     (1 'font-lock-comment-face keep))
+    (carve--fontify-comment-blocks (0 nil))
 
     ;; Headings.
     ((lambda (limit) (carve--fontify-block-opener carve--heading-re limit))
@@ -3123,12 +3155,23 @@ can reach."
          (progn (goto-char (match-end 0))
                 (memq (carve--line-kind) '(text marker))))))
 
+(defun carve--item-prefix-active-p ()
+  "Reject lazy item markers and initials before a candidate fence."
+  (save-excursion
+    (beginning-of-line)
+    (when (looking-at carve--quote-prefix-re) (goto-char (match-end 0)))
+    (skip-chars-forward " \t")
+    (or (not (looking-at carve--fence-item-re))
+        (and (looking-at carve--marker-line-re)
+             (not (carve--in-paragraph-p))))))
+
 (defun carve--active-prefix-p ()
   "Return non-nil if the quote markers here belong to containers."
-  (or (zerop (carve--quote-depth))
-      (and (or (not (carve--paragraph-state t))
-               (carve--continued-quote-p))
-           (not (carve--nested-quote-lazy-p)))))
+  (and (carve--item-prefix-active-p)
+       (or (zerop (carve--quote-depth))
+           (and (or (not (carve--paragraph-state t))
+                    (carve--continued-quote-p))
+                (not (carve--nested-quote-lazy-p))))))
 
 (defun carve--search-div (regexp limit)
   "Search for REGEXP before LIMIT, ignoring lazy quote markers."

@@ -2972,6 +2972,7 @@ last part applies nothing (C2-B-254)."
     (let ((src (concat start "\n> ::: note {.y}\nend` *after*")))
       (should (carve-test--face-includes
                (carve-test--face-at src "*after*") 'carve-bold-face)))))
+
 (ert-deftest carve-test-fence-container-ownership ()
   "A fence follows the quote or item that opened it (#110)."
   (dolist (row '(("> ```\n> foo\n>  ```\n> *outside*" "foo" "*outside*")
@@ -2995,9 +2996,23 @@ last part applies nothing (C2-B-254)."
   "Comment bodies hide code and attributes until a bare closer (#111)."
   (dolist (close '("> %%%" "> %%%%" "%%%%"))
     (let ((src (concat "> %%%\n> ```js {.x}\n" close "\n> *outside*\n")))
-      (dolist (token '("```" "{.x}"))
+      (dolist (token '("%%%" "```" "{.x}"))
         (should (eq (carve-test--face-at src token) 'font-lock-comment-face)))
       (should (carve-test--face-includes
                (carve-test--face-at src "*outside*") 'carve-bold-face))))
   (let ((src "> > %%%%\n> > %%%\n> > %%%% text\n> > *hidden*\n> > %%%%%\n"))
     (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))))
+
+(ert-deftest carve-test-fence-item-continuations ()
+  "Task labels, attributes and padding do not shift the body column."
+  (dolist (prefix '("- [x] " "-  " "-{.red} " "- item\n\n  "))
+    (let ((src (concat prefix "```js {.x}\n  *body*\n  a ``` x\n*outside*")))
+      (should (eq (carve-test--face-at src "{.x}") 'carve-attribute-face))
+      (should (eq (carve-test--face-at src "*body*") 'carve-code-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*outside*") 'carve-bold-face))))
+  (dolist (src '("text\n- %%%\n  *b*\n*c*" "J. %%%\n   *b*"
+                 "> > %%%\n> > hidden\n> %%%\n> *b*"
+                 "> - item\n>\n>   ```\n>   code\n> *b*"))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*b*") 'carve-bold-face))))
