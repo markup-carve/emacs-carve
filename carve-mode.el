@@ -1310,12 +1310,18 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
       (and (carve--replay-paragraph state) (not (looking-at "[ \t]*$"))
            (memq (carve--line-kind) '(text indented opener caption comment marker))
            state)
+    (when (and host (save-excursion
+                      (beginning-of-line)
+                      (skip-chars-forward " \t")
+                      (looking-at carve--fence-item-re)))
+      (setq state carve--empty-replay))
     (let* ((base (carve--source-column))
            (pad (progn (skip-chars-forward " \t") (- (carve--source-column) base))))
       (cond
        ((eolp) (carve--with-paragraph state nil))
        ((and (eq (carve--replay-paragraph state) 'label) (> pad (carve--replay-label state))
              (not (eq (carve--line-kind) 'block))
+             (not (carve--region-marker-p))
              (not (and (carve--replay-bodies state)
                        (looking-at carve--fence-item-re)
                        (carve--valid-body-prefix-p t)
@@ -2418,13 +2424,18 @@ many markers is read once instead of once per marker.")
   "Return non-nil when S is only whitespace."
   (string-match-p "\\`[ \t]*\\'" s))
 
-(defun carve--cm-ind (s)
-  "Return the indentation of S at four-column tab stops."
-  (let ((index 0) (col 0))
+(defun carve--cm-ind (s &optional full)
+  "Return the indentation of S using tab stops from the FULL source line."
+  (let* ((index 0)
+         (prefix (if full (- (length full) (length s)) 0))
+         (origin 0))
+    (dotimes (i prefix)
+      (setq origin (+ origin (if (= (aref full i) 9) (- 4 (% origin 4)) 1))))
+    (let ((col origin))
     (while (and (< index (length s)) (memq (aref s index) '(32 9)))
       (setq col (+ col (if (= (aref s index) 9) (- 4 (% col 4)) 1))
             index (1+ index)))
-    col))
+      (- col origin))))
 
 (defun carve--cm-depth (s)
   "Return (DEPTH . CONTENT) for line S: its quote markers and what follows."
@@ -2465,7 +2476,7 @@ A marker takes its space or ends the line: `>>' and `>+' are no markers."
   "Non-nil when the `:' line J of LINES, D quotes deep, follows a term at C.
 An earlier description at C has the same answer as this line, so its verdict
 is reused from the walk cache."
-  (let ((k (1- j)) (lazy nil) (blanks 0) (result 'walk)
+  (let ((k (1- j)) (lazy nil) (blanks 0) (result 'walk) interrupted
         (table (and carve--cm-offsets (carve--cm-cache-table)))
         passed)
     (while (eq result 'walk)
@@ -2486,19 +2497,26 @@ is reused from the walk cache."
           (when (or lazy (>= blanks 3)) (setq result nil)))
          ((and carve--cm-offsets (carve--implicit-end-p (aref carve--cm-offsets k)))
           (setq result nil))
-         ((> (carve--cm-ind kc) c))
-         ((< (carve--cm-ind kc) c)
-          (setq result (carve--item-term-at-p kc c)))
+         ((> (carve--cm-ind kc (aref lines k)) c)
+          (when (string-match-p (concat "\\`" carve--interrupter-line-re) kc)
+            (setq interrupted t)))
+         ((< (carve--cm-ind kc (aref lines k)) c)
+          (setq result (and (not interrupted) (carve--item-term-at-p kc c))))
          ((string-match-p (concat "\\`" carve--interrupter-line-re) kc) (setq result nil))
          ((string-match-p "\\`[ \t]*:: +[^ \t]" kc)
-          (setq result (not (and carve--cm-offsets
+          (setq result (not (or interrupted
+                                (and carve--cm-offsets
+                                     (save-excursion
+                                       (goto-char (aref carve--cm-offsets k))
+                                       (memq (carve--paragraph-state) '(para list))))
+                                (and carve--cm-offsets
                                  (seq-some (lambda (region)
                                              (< (car region) (aref carve--cm-offsets k)
                                                 (cdr region)))
-                                           carve--verbatim-cache)))))
+                                           carve--verbatim-cache))))))
          ;; An earlier description answers for the run above it.
          ((string-match-p "\\`[ \t]*: " kc)
-          (setq lazy nil)
+          (setq lazy nil interrupted nil)
           (when table
             (let* ((key (list 'term (aref carve--cm-offsets k) d c))
                    (hit (gethash key table 'none)))
@@ -2546,7 +2564,7 @@ Without one the line is paragraph text, inside a quote or out of it."
    (lambda (lines i)
      (let ((dc (carve--cm-depth (aref lines i))))
        (or (string-match-p "\\`[ \t]*::" (cdr dc))
-           (carve--cm-term-above-p lines i (car dc) (carve--cm-ind (cdr dc))))))
+           (carve--cm-term-above-p lines i (car dc) (carve--cm-ind (cdr dc) (aref lines i))))))
    0))
 
 (defun carve--fontify-description (re limit)

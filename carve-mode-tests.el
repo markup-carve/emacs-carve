@@ -3430,3 +3430,15 @@ last part applies nothing (C2-B-254)."
                  "> ::: |\n> stanza\n> %%%\n>\n> payload\n*hidden*\n> %%%\n> :::"))
     (ert-info (src)
       (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face)))))
+
+(ert-deftest carve-test-fence-replay-intervening-blocks ()
+  "An intervening block resets label state at the active quote depth."
+  (dolist (src '("- a\n  :: t\n  : %%%\n    *visible*"
+                 ":: term\n  ```\n  code\n  ```\n: %%%\n  *visible*"))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*visible*") 'carve-bold-face)))
+  (dolist (src '("# Heading\n  %% #region part\n  - %%%\n    *hidden*"
+                 "> \t:: A\n>   : %%%\n>     *hidden*"))
+    (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face)))
+  (should (eq (carve-test--face-at "- > ::: |\n- > text\n  > ```js\n  > *body*\n  > ```"
+                                   "*body*") 'carve-code-face)))
