@@ -2738,8 +2738,9 @@ last part applies nothing (C2-B-254)."
     (should-not (carve-test--face-includes
                  (carve-test--face-at src "{.x}")
                  'carve-attribute-face)))
-  (dolist (src '("x :smile:{.x} b\n" "x :+1:{.x} b\n" ":ok:{.x}\n" "x::ok:{.x}\n"
-                 ":a+:{.x}\n" ":+:{.x}\n" "\\\\:ok:{.x}\n"))
+  (dolist (src `("x :smile:{.x} b\n" "x :+1:{.x} b\n" ":ok:{.x}\n" "x::ok:{.x}\n"
+                 ":a+:{.x}\n" ":+:{.x}\n" "\\\\:ok:{.x}\n"
+                 ,(concat "a :" (make-string 300 ?a) ":{.x}\n")))
     (should (carve-test--face-includes
              (carve-test--face-at src "{.x}")
              'carve-attribute-face))))

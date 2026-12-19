@@ -605,22 +605,26 @@ or at the start of the document it is prose too."
 The tag is empty or runs of letters and digits joined by single hyphens;
 0.2 sets no length on a run.")
 
-(defconst carve--attribute-item-rx
-  (let* ((name '(one-or-more (in "a-zA-Z0-9_-")))
-         (key '(seq (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-"))))
-         ;; A bare key does not start with `_' (C2-I-031).
-         (bare-key '(seq (in "a-zA-Z") (zero-or-more (in "a-zA-Z0-9_-"))))
-         (quoted (lambda (q)
-                   `(seq ,q (zero-or-more (or (seq "\\" (not (in "\n")))
-                                              (not (in ,q "\\\n"))))
-                         ,q)))
-         (value `(or ,(funcall quoted "\"") ,(funcall quoted "'")
-                     (one-or-more (not (in " \t\"'\\|}\n")))))
-         (lang-item carve--language-item-rx))
-    `(or ,lang-item
-         (seq (in ".#") ,name)
-         (seq ,key "=" ,value)
-         ,bare-key))
+(eval-and-compile
+  (defun carve--attribute-item-form (value-stops)
+    "Return the `rx' form of one attribute block part (C2-I-029 to C2-I-033).
+VALUE-STOPS is a string of further characters an unquoted value stops at."
+    (let* ((name '(one-or-more (in "a-zA-Z0-9_-")))
+           (key '(seq (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-"))))
+           ;; A bare key does not start with `_' (C2-I-031).
+           (bare-key '(seq (in "a-zA-Z") (zero-or-more (in "a-zA-Z0-9_-"))))
+           (quoted (lambda (q)
+                     `(seq ,q (zero-or-more (or (seq "\\" (not (in "\n")))
+                                                (not (in ,q "\\\n"))))
+                           ,q)))
+           (value `(or ,(funcall quoted "\"") ,(funcall quoted "'")
+                       (one-or-more (not (in " \t\"'\\|}\n" ,value-stops))))))
+      `(or ,carve--language-item-rx
+           (seq (in ".#") ,name)
+           (seq ,key "=" ,value)
+           ,bare-key))))
+
+(defconst carve--attribute-item-rx (carve--attribute-item-form "")
   "The `rx' form of one part of an attribute block (C2-I-029 to C2-I-033).")
 
 (defconst carve--attribute-block-rx
@@ -1754,7 +1758,9 @@ and a `]' must follow on the same line."
   (rx-to-string
    `(group "{" (or (seq (in ".#") (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-")))
                    ,carve--language-item-rx)
-           (zero-or-more (seq (one-or-more " ") ,carve--attribute-item-rx))
+           ;; An unquoted value that would hold a brace is left out here, so
+           ;; a candidate never runs past the next brace of the line.
+           (zero-or-more (seq (one-or-more " ") ,(carve--attribute-item-form "{")))
            (zero-or-more " ") "}"))
   "Regexp for an inline attribute block with a strict identifier start.
 The first part is a class, an id or a language, and every part is valid
@@ -1767,13 +1773,17 @@ not escaped."
   (save-excursion
     (save-match-data
       (goto-char pos)
-      (and (looking-back
-            (rx ":" (or (in "a-zA-Z0-9+")
-                        (seq (in "a-zA-Z0-9+-") (zero-or-more (in "a-zA-Z0-9_+-"))
-                             (in "a-zA-Z0-9_+")))
-                ":")
-            (max (line-beginning-position) (- pos 256)))
-           (progn (goto-char (match-beginning 0))
+      (and (eq (char-before) ?:)
+           (progn (backward-char)
+                  (skip-chars-backward "a-zA-Z0-9_+-" (line-beginning-position))
+                  (and (eq (char-before) ?:)
+                       (looking-at (rx (or (in "a-zA-Z0-9+")
+                                           (seq (in "a-zA-Z0-9+-")
+                                                (zero-or-more (in "a-zA-Z0-9_+-"))
+                                                (in "a-zA-Z0-9_+")))
+                                       ":"))
+                       (= (match-end 0) pos)))
+           (progn (backward-char)
                   (not (memq (get-char-code-property (or (char-before) ?\s)
                                                      'general-category)
                              '(Lu Ll Lt Lm Lo Nd Nl No))))
