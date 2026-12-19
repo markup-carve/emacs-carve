@@ -396,7 +396,8 @@ markers only is lazy when its own markers are."
            ((zerop above) (setq depth 0))
            ;; Text, or an item or term line, whose text the marked line
            ;; continues.
-           (t (setq result
+           (t (skip-chars-forward " \t")
+              (setq result
                     (cond
                      ((memq (carve--line-kind) '(text marker)) t)
                      ((looking-at "[ \t]*:: ") t)
@@ -1423,7 +1424,12 @@ than swallowing the rest of the buffer."
       (let* ((fence (match-string 1))
              (opener-beg (match-beginning 1))
              (closer-re (concat "^[ \t]*" (regexp-quote fence) "[^%\n]*$")))
-        (when (re-search-forward closer-re limit t)
+        ;; A `%%%' in a code body is code; the fence matcher ran first.
+        (when (and (not (let ((face (get-text-property opener-beg 'face)))
+                          (if (listp face)
+                              (memq 'carve-code-face face)
+                            (eq face 'carve-code-face))))
+                   (re-search-forward closer-re limit t))
           (set-match-data (list opener-beg (match-end 0)
                                 opener-beg (match-end 0)))
           (throw 'done t))

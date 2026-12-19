@@ -2887,6 +2887,15 @@ last part applies nothing (C2-B-254)."
                (carve-test--face-at
                 "> first\n> >\n> > > ```js {.x}\n> > > body\n> > > ```\n" "{.x}")
                'carve-attribute-face))
+  ;; A `%%%' inside a code body opens no comment.
+  (should (carve-test--face-includes
+           (carve-test--face-at
+            "```\n%%%\n```\n\n%%%\n```js {.x}\n*b*\n```\n%%%\n" "*b*")
+           'font-lock-comment-face))
+  (should-not (carve-test--face-includes
+               (carve-test--face-at
+                ">  text\n> > ```js {.x}\n> > code\n> > ```\n" "{.x}")
+               'carve-attribute-face))
   ;; A long run of marker-only lines is walked without recursion.
   (let ((src (concat (apply #'concat (make-list 1600 "> >\n"))
                      "> > ```js {.x}\n> > x\n> > ```\n")))
