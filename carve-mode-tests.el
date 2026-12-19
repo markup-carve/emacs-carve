@@ -3298,3 +3298,33 @@ last part applies nothing (C2-B-254)."
   (should (carve-test--face-includes
            (carve-test--face-at "::: |\n  ::: note\n:::\n\n---yaml\n*body*\n---\n" "*body*")
            'carve-frontmatter-face)))
+
+(ert-deftest carve-test-fence-host-edits-repaint-following-prose ()
+  "Changing an earlier host invalidates already painted fence contents."
+  (with-temp-buffer
+    (insert "item\n\n  %%%\n  hidden\n*visible*")
+    (carve-mode)
+    (let ((noninteractive nil)) (font-lock-mode 1))
+    (font-lock-ensure)
+    (goto-char (point-min))
+    (insert "- ")
+    (font-lock-ensure)
+    (search-forward "*visible*")
+    (should (carve-test--face-includes
+             (get-text-property (1- (point)) 'face) 'carve-bold-face))))
+
+(ert-deftest carve-test-fence-host-inner-containers ()
+  "Distinguish the nearest body from its outer item."
+  (dolist (src '("- - %%%\n    body\n%% note\n  %%%\n  *hidden*\n*visible*"
+                 "[^a]: first\n  - nested\n[^b]: %%%\n  *hidden*\n  %%%\n*visible*"
+                 "> ::: |\n> stanza\n> %%%\n*hidden*\n> %%%\n> :::\n*visible*"
+                 "- # Heading\n    - %%%\n      *hidden*\n*visible*"
+                 "- ::: note\n  > %%%\n  > *hidden*\n  > %%%\n  :::\n\n*visible*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (dolist (src '("> ::: note\n> %%%\n> body\n+\n*visible*"
+                 "*[AB]: term\n  - %%%\n    *visible*\n\nAB"))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*visible*") 'carve-bold-face))))

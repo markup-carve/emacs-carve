@@ -868,6 +868,9 @@ LENGTHS are the colon runs of the divs open below the line at POS.")
   (when carve--verbatim-scanned
     (setq beg (carve--attachment-change-start beg)
           carve--verbatim-open nil)
+    (when (and font-lock-mode carve--verbatim-cache
+               (<= beg (cdar carve--verbatim-cache)))
+      (font-lock-flush beg (point-max)))
     ;; A region a quote ended implicitly stops at the newline before the
     ;; edited line, and that line decides whether the quote still ends there.
     (while (and carve--verbatim-cache
@@ -1181,20 +1184,22 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
          (depth (carve--paragraph-quote-depth))
          (paragraph (if (and (not lazy)
                              (or (not (eq (char-after) ?^)) (carve--caption-position-p))
-                             (looking-at (rx (or (** 1 6 ?#) (** 1 6 ?=) "::" "^")
+                             (looking-at (rx (or (** 1 6 ?#) (** 1 6 ?=) "::" "^"
+                                                 (seq "*[" (+ alnum) "]:"))
                                              (+ " ") (not (in " \t\n")))))
                         (- (current-column) base)
                       (and (not width)
                          (or lazy depth)
                          (cond ((and lazy (consp (cadr state))) (cadr state))
                                ((and (not lazy) depth (> depth 0)) (cons 'quote depth))
-                               ((null active) 'prose)
                                ((memq (cadr state) '(div div-prose)) 'div-prose)
+                               ((null active) 'prose)
+                               ((and (eq (cadr state) 'footnote) (cdr active)) 'footnote)
                                (definition)
                                ((and lazy (memq (cadr state) '(definition footnote)))
                                 (cadr state))
                                (t 'item))))))
-    (when (and active (not width) (looking-at (rx (>= 3 ?:) (* " ") (not (in " \t\n:")))))
+    (when (and (not width) (looking-at carve--div-start-re) (looking-at (rx (>= 3 ?:) (* " ") (not (in " \t\n:")))))
       (setq paragraph 'div))
     (cons width (cons paragraph active))))
 
@@ -1250,7 +1255,8 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
                    (and (zerop (forward-line -1))
                         (gethash (cons (point) 'implicit) carve--host-cache))))
             state
-          (cons nil (cons nil (seq-drop-while (lambda (n) (> n pad)) (cddr state))))))
+          (cons nil (cons nil (if (> (or (nth 2 state) 0) pad)
+                                  (cdddr state) (cddr state))))))
        (t (carve--replay-content state base pad))))))
 
 (defun carve--prior-host-state (host)
@@ -1377,8 +1383,11 @@ A comment CLOSER can occur after only some of the markers."
 
 (defun carve--attachment-host-p (opener host)
   "Check whether HOST at OPENER ends in an item or quote."
-  (or (eq (car (last host)) 'quote)
+  (if (eq (car (last host)) 'quote)
       (save-excursion
+        (goto-char opener)
+        (not (memq (cadr (carve--prior-host-state host)) '(div div-prose))))
+    (save-excursion
         (goto-char opener)
         (beginning-of-line)
         (skip-chars-forward " \t")
@@ -1399,7 +1408,10 @@ A container end acts as an empty closer on the last owned line."
              (comment (eq (aref run 0) ?%))
              (width (and comment (carve--owning-line-block opener)))
              (stanza (and width (save-excursion (goto-char opener)
-                                                (eq (cadr (carve--prior-host-state nil)) 'stanza))))
+                                                (eq (cadr (carve--prior-host-state
+                                                           (if (eq (car (last host)) 'quote)
+                                                               host (butlast host))))
+                                                    'stanza))))
              (boundary (and width (concat "[ \t]*" (make-string width ?:) ":*[ \t]*$")))
              (bare (concat "[ \t]*" run (substring run 0 1) "*[ \t]*$")))
         (catch 'end
@@ -3520,7 +3532,8 @@ can reach."
                   (pad (- (current-column) base)))
               (when (and (not item)
                          (or (carve--line-block-width state pad)
-                             (and (integerp (cadr state)) (> pad (cadr state)))))
+                             (and (integerp (cadr state)) (> pad (cadr state))
+                                  (not (and (cddr state) (looking-at carve--fence-item-re))))))
                 (throw 'invalid nil)))
             (if (eq (char-after) ?>)
                 (progn (setq host (carve--extend-quote-host host (- (current-column) base)))
@@ -3570,7 +3583,7 @@ can reach."
            (>= (current-indentation) (or (nth 2 state) 0))))
      ((integerp paragraph) (<= (current-indentation) paragraph))
      ((memq paragraph '(definition footnote prose)) nil)
-     ((eq paragraph 'attachment) t)
+     ((memq paragraph '(attachment div)) t)
      ((save-excursion
         (and carve--host-cache (zerop (forward-line -1))
              (gethash (cons (point) 'opaque) carve--host-cache))))
