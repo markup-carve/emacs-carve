@@ -1,2 +1,3 @@
 # Merged pull requests that carry no changelog entry, one per line: <number>: <reason>
 89: comments, CI and documentation only, nothing in the installed package behaves differently
+106: CI only, the CLI test job moves to the published Carve 0.2.3 CLI; nothing in the installed package changes
