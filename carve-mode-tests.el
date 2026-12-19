@@ -3359,3 +3359,15 @@ last part applies nothing (C2-B-254)."
   (dolist (src '("- ::: |\n  stanza\n  %%%\n  first\n  %%%\n  %%%\n*hidden*\n  %%%\n  :::"
                  "    # Heading\n\t> %%%\n\t> *hidden*"))
     (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))))
+
+(ert-deftest carve-test-fence-replay-independent-containers ()
+  "A paragraph break leaves the owning div and item intact."
+  (let ((src "> - %%%\n>   hidden\n+\n*hidden*\n%%%\n*visible*"))
+    (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+    (should (carve-test--face-includes (carve-test--face-at src "*visible*") 'carve-bold-face)))
+  (dolist (src '("> ::: note\n>\n> %%%\n> body\n+\n*visible*"
+                 "- ::: |\n  %%%\n  first\n  %%%\n  %%%\n  second\n*visible*"
+                 ":: term\n***\n: %%%\n  *visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face)))))
