@@ -2758,6 +2758,16 @@ last part applies nothing (C2-B-254)."
     (should-not (carve-test--face-includes
                  (carve-test--face-at src "{:")
                  'carve-attribute-face)))
+  (should-not (carve-test--face-includes
+               (carve-test--face-at "a::{.x title=\"word{.inner}\"}{:toolongtag}\n" "{:too")
+               'carve-attribute-face))
+  (should-not (carve-test--face-includes
+               (carve-test--face-at "a::{.x}{title=ok}{:toolongtag}\n" "{:too")
+               'carve-attribute-face))
   (should (carve-test--face-includes
            (carve-test--face-at "a :smile:{.x}{:de} t\n" "{:de}")
-           'carve-attribute-face)))
+           'carve-attribute-face))
+  (dolist (src '("| a | b |{.c}{:de}\n" "> {.a}{.b}\n> text\n"))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "{.")
+             'carve-attribute-face))))

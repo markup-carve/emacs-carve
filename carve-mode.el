@@ -1792,7 +1792,8 @@ not escaped."
                      2))))))
 
 (defun carve--inline-attribute-host-p (beg end)
-  "Return non-nil when the attribute block from BEG to END has a host."
+  "Return non-nil when the attribute block from BEG to END has a host.
+A line-position host needs the whole glued run to end the line."
   (and (cond
         ((memq (char-before beg) '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?>)))
         ;; A colon only as the end of a `:name:' symbol.
@@ -1800,7 +1801,8 @@ not escaped."
         ;; The line-position hosts read the whole line, so only here.
         (t (let* ((prefix (buffer-substring-no-properties
                            (line-beginning-position) beg))
-                  (suffix (buffer-substring-no-properties end (line-end-position)))
+                  (suffix (buffer-substring-no-properties
+                           (carve--attribute-run-end end) (line-end-position)))
                   (bare (replace-regexp-in-string
                          "\\`[ \t]*\\(?:>[ \t]*\\)*" "" prefix))
                   (marker "\\(?:[-*.]\\|[0-9]\\{1,9\\}[.)]\\|[a-zA-Z][.)]\\|[ivxlcdmIVXLCDM]+[.)]\\)"))
@@ -1820,25 +1822,40 @@ not escaped."
                      (and (re-search-backward "\\[\\^[^]\n]*\\]" (line-beginning-position) t)
                           (= (match-end 0) beg))))))))
 
-(defvar-local carve--rejected-attribute-end nil
-  "The `buffer-chars-modified-tick' and end of the last rejected block.")
+(defconst carve--attribute-block-re (rx-to-string carve--attribute-block-rx)
+  "Regexp for one valid attribute block, any first part.")
+
+(defun carve--attribute-run-end (end)
+  "Return the end of the glued run of attribute blocks whose first ends at END."
+  (save-excursion
+    (save-match-data
+      (goto-char end)
+      (while (looking-at carve--attribute-block-re)
+        (goto-char (match-end 0)))
+      (point))))
+
+(defvar-local carve--rejected-attribute-run nil
+  "The `buffer-chars-modified-tick', start and end of the last rejected run.")
 
 (defun carve--fontify-inline-attribute (limit)
   "Find an inline attribute block glued to a possible inline element before LIMIT."
   (catch 'found
     (while (re-search-forward carve--inline-attribute-re limit t)
       (let* ((beg (match-beginning 1))
-             (end (match-end 1))
              (data (match-data))
              (tick (buffer-chars-modified-tick))
-             ;; A block glued behind a rejected one has no host either: the
-             ;; run attaches or stays text as a whole (C2-I-036).
-             (glued-to-rejected (equal carve--rejected-attribute-end
-                                       (cons tick beg))))
-        (if (and (not glued-to-rejected)
+             (end (match-end 1))
+             (rejected carve--rejected-attribute-run)
+             (inside-rejected (and (eq (car rejected) tick)
+                                   (< (nth 1 rejected) beg (nth 2 rejected)))))
+        ;; A run of glued blocks attaches or stays text as a whole
+        ;; (C2-I-036), so a later block of a rejected run has no host.
+        (if (and (not (and inside-rejected (eq (char-before beg) ?\})))
                  (carve--inline-attribute-host-p beg end))
             (progn (set-match-data data) (throw 'found t))
-          (setq carve--rejected-attribute-end (cons tick end))
+          (unless inside-rejected
+            (setq carve--rejected-attribute-run
+                  (list tick beg (carve--attribute-run-end end))))
           ;; A rejected block may hold a real one in a quoted value.
           (goto-char (1+ beg)))))
     nil))
