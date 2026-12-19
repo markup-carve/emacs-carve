@@ -369,9 +369,7 @@ behind it is no block either."
     (save-excursion
       (and (not (progn (goto-char (match-end 1))
                        (search-forward "`" (line-end-position) t)))
-           (or (zerop (carve--quote-depth))
-               (not (or (carve--paragraph-state t)
-                        (carve--nested-quote-lazy-p))))))))
+           (carve--active-prefix-p)))))
 
 (defun carve--nested-quote-lazy-p ()
   "Non-nil when the inner quote markers at point continue text above.
@@ -484,9 +482,13 @@ Column 0 only, and a marker holding an id defines nothing.")
                    (seq (opt "*") "[" (opt "^") (one-or-more (not (in "]\n"))) "]: ")))))
   "A line opening a block that ends a paragraph.")
 
+(defconst carve--div-start-re
+  (rx (>= 3 ?:) (or line-end (in " a-zA-Z0-9_-")))
+  "A div delimiter followed by a valid first character (C2-B-119).")
+
 (defconst carve--interrupter-line-re
   (rx (zero-or-more (in " \t"))
-      (or (>= 3 ?`) (>= 3 ?:) (>= 3 ?%)
+      (or (>= 3 ?`) (regexp carve--div-start-re) (>= 3 ?%)
           (seq "|" (zero-or-more not-newline) "|" (zero-or-more (in " \t")) line-end)
           (regexp carve--thematic-break-re)))
   "A line that ends the paragraph above it.
@@ -511,6 +513,7 @@ or `indented'."
                          (search-forward "`" (line-end-position) t)))
     'text)
    ((looking-at carve--interrupter-line-re) 'block)
+   ((looking-at "[ \t]*:::") 'text)
    ;; A comment-only line renders nothing and does not end a paragraph.
    ((looking-at (rx (zero-or-more (in " \t")) "%%")) 'comment)
    ((looking-at carve--block-line-re) 'opener)
@@ -573,7 +576,7 @@ line asks whether it is a lazy line of the text above."
                                  (t 'list)))
                   ('caption state)
                   ('text (or state 'para))
-                  ('indented state))))
+                  ('indented (or state (and outside 'para))))))
         (forward-line 1))
       state)))
 
@@ -2345,7 +2348,7 @@ Without one the line is paragraph text, inside a quote or out of it."
      (2 'carve-admonition-face nil t))
 
     ;; The attribute run that ends a div opener (C2-B-254).
-    (,carve--div-opener-attribute-re
+    ((lambda (limit) (carve--search-div carve--div-opener-attribute-re limit))
      (1 'carve-attribute-face))
 
     ;; Table.
@@ -2430,11 +2433,14 @@ Without one the line is paragraph text, inside a quote or out of it."
              (group (or "::" ":")) (one-or-more " ") (not (in " \t\n")))
         limit))
      (1 'carve-markup-face))
-    (,(rx line-start (zero-or-more (in " \t"))
-          (one-or-more ">" " " (zero-or-more (in " \t")))
-          (group (>= 3 ?:))
-          (or (seq (zero-or-more " ") (in "a-zA-Z0-9_-" " ")) line-end)
-          (zero-or-more not-newline) line-end)
+    ((lambda (limit)
+       (carve--search-div
+        ,(rx line-start (zero-or-more (in " \t"))
+             (one-or-more ">" " " (zero-or-more (in " \t")))
+             (group (>= 3 ?:))
+             (or (seq (zero-or-more " ") (in "a-zA-Z0-9_-" " ")) line-end)
+             (zero-or-more not-newline) line-end)
+        limit))
      (1 'carve-admonition-face))
 
     ;; Caption: a `^ ' line below a block that takes one.
@@ -3217,6 +3223,38 @@ can reach."
        ((eq char ?%) (carve--propertize-percent end))
        (t (forward-char 1))))))
 
+(defun carve--continued-quote-p ()
+  "Whether unmarked prose above continues a quote that already opened."
+  (save-excursion
+    (beginning-of-line)
+    (while (and (zerop (forward-line -1))
+                (zerop (carve--quote-depth))
+                (memq (carve--line-kind) '(text indented))))
+    (and (> (carve--quote-depth) 0)
+         (not (carve--paragraph-state t))
+         (looking-at carve--quote-prefix-re)
+         (progn (goto-char (match-end 0))
+                (memq (carve--line-kind) '(text marker))))))
+
+(defun carve--active-prefix-p ()
+  "Return non-nil if the quote markers here belong to containers."
+  (or (zerop (carve--quote-depth))
+      (and (or (not (carve--paragraph-state t))
+               (carve--continued-quote-p))
+           (not (carve--nested-quote-lazy-p)))))
+
+(defun carve--search-div (regexp limit)
+  "Search for REGEXP before LIMIT, ignoring lazy quote markers."
+  (let (found)
+    (while (and (not found) (re-search-forward regexp limit t))
+      (setq found (save-match-data (carve--active-prefix-p))))
+    found))
+
+(defconst carve--div-boundary-re
+  (rx line-start (opt (regexp carve--quote-prefix-re))
+      (zero-or-more (in " \t")) (regexp carve--div-start-re))
+  "A div that interrupts prose at an active prefix (C2-B-119).")
+
 (defun carve--prose-end (limit)
   "The end of the prose run starting at point, bounded by LIMIT.
 A blank line ends it because an inline run does not cross one, and a
@@ -3227,6 +3265,8 @@ fence-shaped line ends it because a fence opens a block wherever it stands."
                 (not (looking-at carve--blank-line-re))
                 (not (and (looking-at carve--verbatim-fence-re)
                           (carve--fence-line-opens-p)))
+                (not (and (looking-at carve--div-boundary-re)
+                          (carve--active-prefix-p)))
                 (not (looking-at carve--comment-fence-re))
                 (not (carve--metadata-end)))
       (forward-line 1))
