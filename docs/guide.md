@@ -42,6 +42,10 @@ changed from 0.1.
   the line block, the local hard-break block, and the composite figure
   (`::: |`, `::: \` and `::: figure`).
 - Block-attribute lines `{#id .class key=val}` and inline attribute blocks.
+- Attribute blocks that end a code fence or div opener, as in
+  ` ```js {.x} ` or `::: note {#n}`. A brace that is followed by other words
+  is not an attribute block, and neither is a brace on a raw fence or a sigil
+  div such as `::: >`.
 - Tables: `|`, header `|=`, cell alignment in braces (`|={>}`, `|{~v .x}`),
   rowspan `^`, colspan `<`, and `+` continuation rows.
 - Footnotes: references `[^id]`, inline footnotes `^[text]`, and definitions

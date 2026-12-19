@@ -2626,3 +2626,76 @@ The second colon of such a line opens no inline extension (C2-B-239)."
   (should-not (carve-test--face-includes
                (carve-test--face-at ":: term[x]\n" "term")
                'carve-link-text-face)))
+
+(defun carve-test--opener-attribute-p (opener search &optional closer)
+  "Return non-nil when SEARCH on OPENER has the attribute face.
+OPENER opens a block with one body line, closed by CLOSER (default
+the fence of a code block)."
+  (carve-test--face-includes
+   (carve-test--face-at (concat opener "\nbody\n" (or closer "```") "\n")
+                        search)
+   'carve-attribute-face))
+
+(ert-deftest carve-test-code-fence-opener-attributes ()
+  "The attribute run ending a code fence opener is an attribute (C2-B-254)."
+  (dolist (case '(("```js {.x}" "{.x}")
+                  ("```js{#a .b}" "{#a")
+                  ("``` {.python}" "{.python}")
+                  ("```{.x}" "{.x}")
+                  ("```js \"T\" [L] {.x}{k=v}" "{.x}")
+                  ("```js \"T\" [L] {.x}{k=v}" "{k=v}")
+                  ("```js   {.x}\t" "{.x}")
+                  ("```c++ {.x}" "{.x}")))
+    (should (carve-test--opener-attribute-p (car case) (cadr case))))
+  ;; The language word stays in the code face.
+  (should (carve-test--face-includes
+           (carve-test--face-at "```js {.x}\nbody\n```\n" "js")
+           'carve-code-face)))
+
+(ert-deftest carve-test-code-fence-opener-attributes-refused ()
+  "A brace that opens no run ending the opener is no attribute (C2-B-254).
+A raw fence takes none (C2-B-105), and a second space after the fence
+leaves only further words (C2-B-122)."
+  (dolist (case '(("```=html {.x}" "{.x}")
+                  ("```js {.x} \"T\"" "{.x}")
+                  ("```js} {.x}" "{.x}")
+                  ("```  {.x}" "{.x}")
+                  ("```js {.x} {.y}" "{.x}")
+                  ("```js {.x} {.y}" "{.y}")
+                  ("```js {1x}" "{1x}")))
+    (should-not (carve-test--opener-attribute-p (car case) (cadr case)))))
+
+(ert-deftest carve-test-div-opener-attributes ()
+  "The attribute run ending a div opener is an attribute (C2-B-254)."
+  (dolist (case '(("::: note {.x}" "{.x}")
+                  ("::: {.warning}" "{.warning}")
+                  (":::note{#n}" "{#n}")
+                  ("::: figure \"T\" [l] {#f}" "{#f}")
+                  ("::: [l] {.x}" "{.x}")
+                  ("::: note{.x}{.y}" "{.y}")))
+    (should (carve-test--opener-attribute-p (car case) (cadr case) ":::")))
+  (should (carve-test--face-includes
+           (carve-test--face-at "::: note {.x}\nbody\n:::\n" "note")
+           'carve-admonition-face)))
+
+(ert-deftest carve-test-div-opener-attributes-refused ()
+  "No run on a sigil div or a run with words behind it.
+A sigil div takes no attributes (C2-B-122), and a brace that is not the
+last part applies nothing (C2-B-254)."
+  (dolist (case '(("::: > {.x}" "{.x}")
+                  ("::: note {.x} \"T\"" "{.x}")
+                  ("::: note {.x} {.y}" "{.x}")
+                  ("::: note {.x} {.y}" "{.y}")))
+    (should-not (carve-test--opener-attribute-p (car case) (cadr case) ":::"))))
+
+(ert-deftest carve-test-opener-attributes-inside-code-stay-code ()
+  "A div opener inside a code block body is code, its braces included."
+  (let ((face (carve-test--face-at "```\n::: note {.x}\n```\n" "{.x}")))
+    (should (carve-test--face-includes face 'carve-code-face))
+    (should-not (carve-test--face-includes face 'carve-attribute-face))))
+
+(ert-deftest carve-test-unterminated-fence-opener-attributes ()
+  "An unterminated fence at column zero still colors its attribute run."
+  (should (carve-test--face-includes
+           (carve-test--face-at "```js {.x}\nbody\n" "{.x}")
+           'carve-attribute-face)))
