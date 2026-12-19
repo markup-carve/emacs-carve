@@ -14,6 +14,8 @@ Releases before 0.1.5 are described on the
 - Inline attribute blocks follow the Carve 0.2 grammar. A colon hosts a block only as the end of a `:name:` symbol, so `:::{.x}` is text again; language tags have no length limit; every part of a block is checked; and an attribute line may hold a glued run of blocks (#105).
 - Code fences inside block quotes are read as fences: the attribute run after the opener is colored, the body is code behind its quote markers, and the fence ends at its closer or where the quote ends. A line with a backtick after the opening run is inline code, not a fence, at any depth (#109).
 - The guide shows how to turn lint rules on and off through `carve-lsp-settings`, including the eight style rules that Carve 0.2.3 turns off by default (#107).
+- A lazy line in a block quote stays inside an open inline code span, so a `::: note {.y}` there is code, not a div. A div ends a span only when it opens at a real container prefix (#113).
+- Code and comment fences follow the container that holds them: a fence in a list item needs its lines indented past the marker, a fence in a block quote ends at the first line without the quote marker, and a comment fence inside a block quote is recognized (#114).
 
 **Full Changelog**: https://github.com/markup-carve/emacs-carve/compare/0.2.1...0.2.2
 
