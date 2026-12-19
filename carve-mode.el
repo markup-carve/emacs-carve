@@ -598,44 +598,57 @@ or at the start of the document it is prose too."
 
 ;;;; Verbatim regions
 
+(defconst carve--language-item-rx
+  '(seq ":" (opt (seq (one-or-more (in "a-zA-Z0-9"))
+                      (zero-or-more (seq "-" (one-or-more (in "a-zA-Z0-9")))))))
+  "The `rx' form of a language part `:tag' (C2-I-030).
+The tag is empty or runs of letters and digits joined by single hyphens;
+0.2 sets no length on a run.")
+
+(eval-and-compile
+  (defun carve--quoted-rx (q)
+    "Return the `rx' form of text quoted in Q on one line, with escapes.
+Runs of plain characters are matched as runs, so a long value does not
+overflow the regexp stack."
+    `(seq ,q (zero-or-more (not (in ,q "\\\n")))
+          (zero-or-more "\\" (not (in "\n")) (zero-or-more (not (in ,q "\\\n"))))
+          ,q))
+
+  (defun carve--attribute-item-form (value-stops)
+    "Return the `rx' form of one attribute block part (C2-I-029 to C2-I-033).
+VALUE-STOPS is a string of further characters an unquoted value stops at."
+    (let* ((name '(one-or-more (in "a-zA-Z0-9_-")))
+           (key '(seq (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-"))))
+           ;; A bare key does not start with `_' (C2-I-031).
+           (bare-key '(seq (in "a-zA-Z") (zero-or-more (in "a-zA-Z0-9_-"))))
+           (quoted (lambda (q) (carve--quoted-rx q)))
+           (value `(or ,(funcall quoted "\"") ,(funcall quoted "'")
+                       (one-or-more (not (in " \t\"'\\|}\n" ,value-stops))))))
+      `(or ,carve--language-item-rx
+           (seq (in ".#") ,name)
+           (seq ,key "=" ,value)
+           ,bare-key))))
+
+(defconst carve--attribute-item-rx (carve--attribute-item-form "")
+  "The `rx' form of one part of an attribute block (C2-I-029 to C2-I-033).")
+
 (defconst carve--attribute-block-rx
-  (let* ((name '(one-or-more (in "a-zA-Z0-9_-")))
-         (key '(seq (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-"))))
-         ;; A bare key does not start with `_' (C2-I-031).
-         (bare-key '(seq (in "a-zA-Z") (zero-or-more (in "a-zA-Z0-9_-"))))
-         (quoted (lambda (q)
-                   `(seq ,q (zero-or-more (or (seq "\\" (not (in "\n")))
-                                              (not (in ,q "\\\n"))))
-                         ,q)))
-         (value `(or ,(funcall quoted "\"") ,(funcall quoted "'")
-                     (one-or-more (not (in " \t\"'\\|}\n")))))
-         ;; The language attribute (markup-carve/carve#1114): a colon, then
-         ;; an optional tag of 1-8 alphanumeric subtags joined by hyphens.
-         (lang-item '(seq ":" (opt (seq (repeat 1 8 (in "a-zA-Z0-9"))
-                                        (zero-or-more
-                                         (seq "-" (repeat 1 8 (in "a-zA-Z0-9"))))))))
-         (item `(or ,lang-item
-                    (seq (in ".#") ,name)
-                    (seq ,key "=" ,value)
-                    ,bare-key)))
-    ;; Spaces only and one line (C2-I-028): a tab or a line break inside the
-    ;; braces makes it no attribute block.
-    `(seq "{" (zero-or-more " ") ,item
-          (zero-or-more (seq (one-or-more " ") ,item))
-          (zero-or-more " ") "}"))
+  ;; Spaces only and one line (C2-I-028): a tab or a line break inside the
+  ;; braces makes it no attribute block.
+  `(seq "{" (zero-or-more " ") ,carve--attribute-item-rx
+        (zero-or-more (seq (one-or-more " ") ,carve--attribute-item-rx))
+        (zero-or-more " ") "}")
   "The `rx' form of one valid attribute block (C2-I-028 to C2-I-034).")
 
 (defconst carve--attribute-line-re
   (rx-to-string
    `(seq line-start (zero-or-more (in " \t"))
-         (group ,carve--attribute-block-rx)
+         (group (one-or-more ,carve--attribute-block-rx))
          (zero-or-more (in " \t")) line-end))
-  "Match a block-attribute line.")
+  "Match a block-attribute line, a run of glued blocks (C2-B-093).")
 
 (defconst carve--opener-attribute-parts
-  (let ((title '(seq "\"" (zero-or-more (or (seq "\\" (not (in "\n")))
-                                              (not (in "\"\\\n"))))
-                     "\""))
+  (let ((title (carve--quoted-rx "\""))
         (label '(seq "[" (zero-or-more (not (in "]\n"))) "]")))
     (list title label
           `(seq (group (one-or-more ,carve--attribute-block-rx))
@@ -1745,46 +1758,81 @@ and a `]' must follow on the same line."
 ;;;; Font-lock keywords
 
 (defconst carve--inline-attribute-re
-  (let ((lang-item '(seq ":" (opt (seq (repeat 1 8 (in "a-zA-Z0-9"))
-                                      (zero-or-more
-                                       (seq "-" (repeat 1 8 (in "a-zA-Z0-9")))))))))
-    (rx-to-string
-     `(group "{" (or (seq (in ".#") (in "a-zA-Z_")
-                          (zero-or-more (not (in "}{\n"))))
-                     (seq ,lang-item
-                          (opt (seq (one-or-more (in " \t"))
-                                    (one-or-more (not (in "}{\n")))))))
-             "}")))
-  "Regexp for an inline attribute block with a strict identifier start.")
+  (rx-to-string
+   `(group "{" (or (seq (in ".#") (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-")))
+                   ,carve--language-item-rx)
+           ;; An unquoted value that would hold a brace is left out here, so
+           ;; a candidate never runs past the next brace of the line.
+           (zero-or-more (seq (one-or-more " ") ,(carve--attribute-item-form "{")))
+           (zero-or-more " ") "}"))
+  "Regexp for an inline attribute block with a strict identifier start.
+The first part is a class, an id or a language, and every part is valid
+\(C2-I-034).")
+
+(defun carve--symbol-ends-at-p (pos)
+  "Return non-nil when a `:name:' symbol ends right before POS (C2-I-093).
+No letter or digit stands before its opening colon, and that colon is
+not escaped."
+  (save-excursion
+    (save-match-data
+      (goto-char pos)
+      (and (eq (char-before) ?:)
+           (progn (backward-char)
+                  (skip-chars-backward "a-zA-Z0-9_+-" (line-beginning-position))
+                  (and (eq (char-before) ?:)
+                       (looking-at (rx (or (in "a-zA-Z0-9+")
+                                           (seq (in "a-zA-Z0-9+-")
+                                                (zero-or-more (in "a-zA-Z0-9_+-"))
+                                                (in "a-zA-Z0-9_+")))
+                                       ":"))
+                       (= (match-end 0) pos)))
+           (progn (backward-char)
+                  (not (memq (get-char-code-property (or (char-before) ?\s)
+                                                     'general-category)
+                             '(Lu Ll Lt Lm Lo Nd Nl No))))
+           (zerop (% (- (point) (progn (skip-chars-backward "\\\\")
+                                       (point)))
+                     2))))))
+
+(defun carve--inline-attribute-host-p (beg end)
+  "Return non-nil when the attribute block from BEG to END has a host."
+  (and (cond
+        ((memq (char-before beg) '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?>)))
+        ;; A colon only as the end of a `:name:' symbol.
+        ((eq (char-before beg) ?:) (carve--symbol-ends-at-p beg))
+        ;; The line-position hosts read the whole line, so only here.
+        (t (let* ((prefix (buffer-substring-no-properties
+                           (line-beginning-position) beg))
+                  (suffix (buffer-substring-no-properties end (line-end-position)))
+                  (bare (replace-regexp-in-string
+                         "\\`[ \t]*\\(?:>[ \t]*\\)*" "" prefix))
+                  (marker "\\(?:[-*.]\\|[0-9]\\{1,9\\}[.)]\\|[a-zA-Z][.)]\\|[ivxlcdmIVXLCDM]+[.)]\\)"))
+             (or (and (eq (char-before beg) ?|)
+                      (string-match-p "\\`|" bare)
+                      (string-match-p "\\`[ \t]*\\'" suffix))
+                 (string-match-p (concat "\\`" marker "\\'") bare)
+                 (and (string-match-p "\\`[ \t]*\\'" suffix)
+                      (or (and (string-match-p ">" prefix)
+                               (string-empty-p bare))
+                          (string-match-p
+                           (concat "\\`" marker "[ \t]+\\'") bare)))))))
+       (not (and (eq (char-before beg) ?\])
+                 (save-match-data
+                   (save-excursion
+                     (goto-char beg)
+                     (and (re-search-backward "\\[\\^[^]\n]*\\]" (line-beginning-position) t)
+                          (= (match-end 0) beg))))))))
 
 (defun carve--fontify-inline-attribute (limit)
   "Find an inline attribute block glued to a possible inline element before LIMIT."
   (catch 'found
     (while (re-search-forward carve--inline-attribute-re limit t)
-      (let* ((beg (match-beginning 1))
-             (end (match-end 1))
-             (prefix (buffer-substring-no-properties (line-beginning-position) beg))
-             (suffix (buffer-substring-no-properties end (line-end-position)))
-             (bare (replace-regexp-in-string
-                    "\\`[ \t]*\\(?:>[ \t]*\\)*" "" prefix))
-             (marker "\\(?:[-*.]\\|[0-9]\\{1,9\\}[.)]\\|[a-zA-Z][.)]\\|[ivxlcdmIVXLCDM]+[.)]\\)"))
-        (when (and (or (memq (char-before beg) '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?> ?:))
-                       (and (eq (char-before beg) ?|)
-                            (string-match-p "\\`|" bare)
-                            (string-match-p "\\`[ \t]*\\'" suffix))
-                       (string-match-p (concat "\\`" marker "\\'") bare)
-                       (and (string-match-p "\\`[ \t]*\\'" suffix)
-                            (or (and (string-match-p ">" prefix)
-                                     (string-empty-p bare))
-                                (string-match-p
-                                 (concat "\\`" marker "[ \t]+\\'") bare))))
-                   (not (and (eq (char-before beg) ?\])
-                             (save-match-data
-                               (save-excursion
-                                 (goto-char beg)
-                                 (and (re-search-backward "\\[\\^[^]\n]*\\]" (line-beginning-position) t)
-                                      (= (match-end 0) beg)))))))
-          (throw 'found t))))
+      (let ((beg (match-beginning 1))
+            (data (match-data)))
+        (if (carve--inline-attribute-host-p beg (match-end 1))
+            (progn (set-match-data data) (throw 'found t))
+          ;; A rejected block may hold a real one in a quoted value.
+          (goto-char (1+ beg)))))
     nil))
 
 ;;;; Description context
