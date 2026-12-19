@@ -3371,3 +3371,16 @@ last part applies nothing (C2-B-254)."
     (ert-info (src)
       (should (carve-test--face-includes
                (carve-test--face-at src "*visible*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-source-columns-and-stanzas ()
+  "Count code points in marker prefixes and preserve verse boundaries."
+  (dolist (src '("::: note\n- item\n\n  %%%\n  x\n+\n*hidden*\n  %%%\n*visible*\n:::"
+                 ":: term\n: %%%\n  first\n%%%\n: %%%\n  *hidden*\n%%%\n*visible*"
+                 "[^😀]: - %%%\n       *hidden*\n*visible*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (should-not (eq (carve-test--face-at "- ::: |\n  x\n  %%%\n%% c\n %%%\nz\n" "z")
+                  'font-lock-comment-face))
+  (should-not (carve-test--syntax-at "::: |\n`code\ntext %% note\n:::" "%%")))
