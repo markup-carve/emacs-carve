@@ -2751,39 +2751,9 @@ last part applies nothing (C2-B-254)."
            (carve-test--face-at "\\{.x title=\"[text]{.inner}\"}\n" "{.inner}")
            'carve-attribute-face)))
 
-(ert-deftest carve-test-attribute-glued-behind-a-rejected-block ()
-  "A block glued behind a block with no host has none either (C2-I-036)."
-  (dolist (src '("a::{.x}{:toolongtag} t\n" ":::{.x}{:de}\n"
-                 "\\{.x title=\"[text]{.inner}\"}{:de}\n"))
-    (should-not (carve-test--face-includes
-                 (carve-test--face-at src "{:")
-                 'carve-attribute-face)))
-  (should-not (carve-test--face-includes
-               (carve-test--face-at "a::{.x title=\"word{.inner}\"}{:toolongtag}\n" "{:too")
-               'carve-attribute-face))
-  (should-not (carve-test--face-includes
-               (carve-test--face-at "a::{.x}{title=ok}{:toolongtag}\n" "{:too")
-               'carve-attribute-face))
-  (should (carve-test--face-includes
-           (carve-test--face-at "a :smile:{.x}{:de} t\n" "{:de}")
-           'carve-attribute-face))
-  (dolist (src '("| a | b |{.c}{:de}\n" "> {.a}{.b}\n> text\n"))
+(ert-deftest carve-test-attribute-line-takes-a-glued-run ()
+  "An attribute line may hold a run of glued blocks (C2-B-093)."
+  (dolist (search '("{.x}" "{:de}"))
     (should (carve-test--face-includes
-             (carve-test--face-at src "{.")
+             (carve-test--face-at "{.x}{:de}\npara\n" search)
              'carve-attribute-face))))
-
-(ert-deftest carve-test-attribute-runs-beyond-the-first-block ()
-  "Glued runs on an attribute line, nested spans and key-first run starts."
-  (should (carve-test--face-includes
-           (carve-test--face-at "{.x}{:de}\npara\n" "{.x}")
-           'carve-attribute-face))
-  (should (carve-test--face-includes
-           (carve-test--face-at "\\{.x title=\"[text]{.inner}{:de}\"}{:fr}\n" "{:de}")
-           'carve-attribute-face))
-  (should-not (carve-test--face-includes
-               (carve-test--face-at "\\{.x title=\"[text]{.inner}{:de}\"}{:fr}\n" "{:fr}")
-               'carve-attribute-face))
-  (dolist (src '(":::{title=ok}{:toolongtag}\n" "a::{ .x}{:toolongtag}\n"))
-    (should-not (carve-test--face-includes
-                 (carve-test--face-at src "{:too")
-                 'carve-attribute-face))))

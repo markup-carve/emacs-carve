@@ -1755,21 +1755,16 @@ and a `]' must follow on the same line."
 ;;;; Font-lock keywords
 
 (defconst carve--inline-attribute-re
-  (let ((item (carve--attribute-item-form "{")))
-    (rx-to-string
-     ;; An unquoted value that would hold a brace is left out here, so a
-     ;; candidate never runs past the next brace of the line.
-     `(group "{" (zero-or-more " ") ,item
-             (zero-or-more (seq (one-or-more " ") ,item))
-             (zero-or-more " ") "}")))
-  "Regexp for an inline attribute block candidate, any first part.")
-
-(defconst carve--inline-attribute-face-re
-  (rx "{" (or (seq (in ".#") (in "a-zA-Z_")) ":"))
-  "The start of an inline block this mode paints.
-A block that opens with a key or a space still decides the host of its
-run, but only a class, id or language first part is taken as a sure
-attribute.")
+  (rx-to-string
+   `(group "{" (or (seq (in ".#") (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-")))
+                   ,carve--language-item-rx)
+           ;; An unquoted value that would hold a brace is left out here, so
+           ;; a candidate never runs past the next brace of the line.
+           (zero-or-more (seq (one-or-more " ") ,(carve--attribute-item-form "{")))
+           (zero-or-more " ") "}"))
+  "Regexp for an inline attribute block with a strict identifier start.
+The first part is a class, an id or a language, and every part is valid
+\(C2-I-034).")
 
 (defun carve--symbol-ends-at-p (pos)
   "Return non-nil when a `:name:' symbol ends right before POS (C2-I-093).
@@ -1797,8 +1792,7 @@ not escaped."
                      2))))))
 
 (defun carve--inline-attribute-host-p (beg end)
-  "Return non-nil when the attribute block from BEG to END has a host.
-A line-position host needs the whole glued run to end the line."
+  "Return non-nil when the attribute block from BEG to END has a host."
   (and (cond
         ((memq (char-before beg) '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?>)))
         ;; A colon only as the end of a `:name:' symbol.
@@ -1806,8 +1800,7 @@ A line-position host needs the whole glued run to end the line."
         ;; The line-position hosts read the whole line, so only here.
         (t (let* ((prefix (buffer-substring-no-properties
                            (line-beginning-position) beg))
-                  (suffix (buffer-substring-no-properties
-                           (carve--attribute-run-end end) (line-end-position)))
+                  (suffix (buffer-substring-no-properties end (line-end-position)))
                   (bare (replace-regexp-in-string
                          "\\`[ \t]*\\(?:>[ \t]*\\)*" "" prefix))
                   (marker "\\(?:[-*.]\\|[0-9]\\{1,9\\}[.)]\\|[a-zA-Z][.)]\\|[ivxlcdmIVXLCDM]+[.)]\\)"))
@@ -1827,59 +1820,16 @@ A line-position host needs the whole glued run to end the line."
                      (and (re-search-backward "\\[\\^[^]\n]*\\]" (line-beginning-position) t)
                           (= (match-end 0) beg))))))))
 
-(defconst carve--attribute-block-re (rx-to-string carve--attribute-block-rx)
-  "Regexp for one valid attribute block, any first part.")
-
-(defun carve--attribute-run-end (end)
-  "Return the end of the glued run of attribute blocks whose first ends at END."
-  (car (last (carve--attribute-run-starts end))))
-
-(defun carve--attribute-run-starts (end)
-  "Return the block positions of the run glued behind END, then its end."
-  (save-excursion
-    (save-match-data
-      (goto-char end)
-      (let ((starts (list (point))))
-        (while (looking-at carve--attribute-block-re)
-          (goto-char (match-end 0))
-          (push (point) starts))
-        (nreverse starts)))))
-
-(defvar-local carve--rejected-attribute-run nil
-  "The last rejected run: its `buffer-chars-modified-tick', start, block starts.
-The last block start is the end of the run.")
-
 (defun carve--fontify-inline-attribute (limit)
   "Find an inline attribute block glued to a possible inline element before LIMIT."
   (catch 'found
     (while (re-search-forward carve--inline-attribute-re limit t)
-      (let* ((beg (match-beginning 1))
-             (end (match-end 1))
-             (data (match-data))
-             (tick (buffer-chars-modified-tick))
-             (rejected carve--rejected-attribute-run)
-             ;; A run of glued blocks attaches or stays text as a whole
-             ;; (C2-I-036), so a later block of a rejected run has no host.
-             (current (eq (car rejected) tick))
-             (continues-rejected (and current (memq beg (cddr rejected))))
-             (inside-rejected (and current
-                                   (< (cadr rejected) beg
-                                      (car (last rejected))))))
-        (cond
-         ((and (not continues-rejected)
-               (carve--inline-attribute-host-p beg end))
-          (when (save-excursion
-                  (goto-char beg)
-                  (looking-at carve--inline-attribute-face-re))
-            (set-match-data data)
-            (throw 'found t))
-          (goto-char end))
-         (t
-          (unless inside-rejected
-            (setq carve--rejected-attribute-run
-                  (cons tick (cons beg (carve--attribute-run-starts end)))))
+      (let ((beg (match-beginning 1))
+            (data (match-data)))
+        (if (carve--inline-attribute-host-p beg (match-end 1))
+            (progn (set-match-data data) (throw 'found t))
           ;; A rejected block may hold a real one in a quoted value.
-          (goto-char (1+ beg))))))
+          (goto-char (1+ beg)))))
     nil))
 
 ;;;; Description context
