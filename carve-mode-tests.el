@@ -2672,8 +2672,17 @@ leaves only further words (C2-B-122)."
                   (":::note{#n}" "{#n}")
                   ("::: figure \"T\" [l] {#f}" "{#f}")
                   ("::: [l] {.x}" "{.x}")
-                  ("::: note{.x}{.y}" "{.y}")))
+                  ("::: note{.x}{.y}" "{.y}")
+                  ("::: note \"Say \\\"hi\\\"\" {.x}" "{.x}")
+                  ("::: note {t=\"a \\\"b\\\"\"}" "{t=")
+                  ("::: note {.123}" "{.123}")
+                  ("::: note {#-item}" "{#-item}")
+                  ("::: note {_x=1}" "{_x=1}")
+                  ("::: note {k=a{b}" "{k=a{b}")))
     (should (carve-test--opener-attribute-p (car case) (cadr case) ":::")))
+  (should (carve-test--face-includes
+           (carve-test--face-at "> ::: note {.x}\n> body\n> :::\n" "{.x}")
+           'carve-attribute-face))
   (should (carve-test--face-includes
            (carve-test--face-at "::: note {.x}\nbody\n:::\n" "note")
            'carve-admonition-face)))
@@ -2685,8 +2694,20 @@ last part applies nothing (C2-B-254)."
   (dolist (case '(("::: > {.x}" "{.x}")
                   ("::: note {.x} \"T\"" "{.x}")
                   ("::: note {.x} {.y}" "{.x}")
-                  ("::: note {.x} {.y}" "{.y}")))
+                  ("::: note {.x} {.y}" "{.y}")
+                  ("::: note {_x}" "{_x}")
+                  ("::: note {k=a|b}" "{k=a|b}")
+                  ("::: note {.a\t.b}" "{.a")))
     (should-not (carve-test--opener-attribute-p (car case) (cadr case) ":::"))))
+
+(ert-deftest carve-test-opener-attributes-stay-on-the-opener-line ()
+  "A brace left open on the opener paints no line below it (C2-I-028)."
+  (dolist (src '("```js {k=test\nbody}\n```\n"
+                 "```js {k=\"test\nbody\"}\n```\nafter\n"
+                 "::: note {k=test\nbody}\n:::\n"))
+    (should-not (carve-test--face-includes
+                 (carve-test--face-at src "body")
+                 'carve-attribute-face))))
 
 (ert-deftest carve-test-opener-attributes-inside-code-stay-code ()
   "A div opener inside a code block body is code, its braces included."

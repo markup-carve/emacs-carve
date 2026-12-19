@@ -599,35 +599,43 @@ or at the start of the document it is prose too."
 ;;;; Verbatim regions
 
 (defconst carve--attribute-block-rx
-  (let* ((ident '(seq (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-"))))
-         (value '(or (seq "\"" (zero-or-more (not (in ?\"))) "\"")
-                     (seq "'" (zero-or-more (not (in ?'))) "'")
-                     (one-or-more (not (in " \t\"'{}")))))
+  (let* ((name '(one-or-more (in "a-zA-Z0-9_-")))
+         (key '(seq (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-"))))
+         ;; A bare key does not start with `_' (C2-I-031).
+         (bare-key '(seq (in "a-zA-Z") (zero-or-more (in "a-zA-Z0-9_-"))))
+         (quoted (lambda (q)
+                   `(seq ,q (zero-or-more (or (seq "\\" (not (in "\n")))
+                                              (not (in ,q "\\\n"))))
+                         ,q)))
+         (value `(or ,(funcall quoted "\"") ,(funcall quoted "'")
+                     (one-or-more (not (in " \t\"'\\|}\n")))))
          ;; The language attribute (markup-carve/carve#1114): a colon, then
          ;; an optional tag of 1-8 alphanumeric subtags joined by hyphens.
-         ;; It is the ONE item that opens with a colon, and the payload here
-         ;; is validated as a whole, so an item the alternation does not know
-         ;; leaves the entire line unfontified rather than losing one token.
          (lang-item '(seq ":" (opt (seq (repeat 1 8 (in "a-zA-Z0-9"))
                                         (zero-or-more
                                          (seq "-" (repeat 1 8 (in "a-zA-Z0-9"))))))))
          (item `(or ,lang-item
-                    (seq (in ".#") ,ident)
-                    (seq ,ident (opt "=" ,value)))))
-    `(seq "{" (zero-or-more space) ,item
-          (zero-or-more (seq (one-or-more space) ,item))
-          (zero-or-more space) "}"))
+                    (seq (in ".#") ,name)
+                    (seq ,key "=" ,value)
+                    ,bare-key)))
+    ;; Spaces only and one line (C2-I-028): a tab or a line break inside the
+    ;; braces makes it no attribute block.
+    `(seq "{" (zero-or-more " ") ,item
+          (zero-or-more (seq (one-or-more " ") ,item))
+          (zero-or-more " ") "}"))
   "The `rx' form of one valid attribute block (C2-I-028 to C2-I-034).")
 
 (defconst carve--attribute-line-re
   (rx-to-string
-   `(seq line-start (zero-or-more space)
+   `(seq line-start (zero-or-more (in " \t"))
          (group ,carve--attribute-block-rx)
-         (zero-or-more space) line-end))
+         (zero-or-more (in " \t")) line-end))
   "Match a block-attribute line.")
 
 (defconst carve--opener-attribute-parts
-  (let ((title '(seq "\"" (zero-or-more (not (in "\"\n"))) "\""))
+  (let ((title '(seq "\"" (zero-or-more (or (seq "\\" (not (in "\n")))
+                                              (not (in "\"\\\n"))))
+                     "\""))
         (label '(seq "[" (zero-or-more (not (in "]\n"))) "]")))
     (list title label
           `(seq (group (one-or-more ,carve--attribute-block-rx))
@@ -655,7 +663,9 @@ With no part before it, the run is glued to the fence or behind one space
 (defconst carve--div-opener-attribute-re
   (pcase-let ((`(,title ,label ,run) carve--opener-attribute-parts))
     (rx-to-string
-     `(seq line-start (zero-or-more (in " \t")) (>= 3 ?:)
+     `(seq line-start (zero-or-more (in " \t"))
+           (zero-or-more ">" " " (zero-or-more (in " \t")))
+           (>= 3 ?:)
            (or (seq (or (seq (zero-or-more " ") (one-or-more (in "a-zA-Z0-9_-"))
                              (opt (one-or-more " ") ,title))
                         (seq (one-or-more " ") ,title))
