@@ -606,6 +606,14 @@ The tag is empty or runs of letters and digits joined by single hyphens;
 0.2 sets no length on a run.")
 
 (eval-and-compile
+  (defun carve--quoted-rx (q)
+    "Return the `rx' form of text quoted in Q on one line, with escapes.
+Runs of plain characters are matched as runs, so a long value does not
+overflow the regexp stack."
+    `(seq ,q (zero-or-more (not (in ,q "\\\n")))
+          (zero-or-more "\\" (not (in "\n")) (zero-or-more (not (in ,q "\\\n"))))
+          ,q))
+
   (defun carve--attribute-item-form (value-stops)
     "Return the `rx' form of one attribute block part (C2-I-029 to C2-I-033).
 VALUE-STOPS is a string of further characters an unquoted value stops at."
@@ -613,10 +621,7 @@ VALUE-STOPS is a string of further characters an unquoted value stops at."
            (key '(seq (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-"))))
            ;; A bare key does not start with `_' (C2-I-031).
            (bare-key '(seq (in "a-zA-Z") (zero-or-more (in "a-zA-Z0-9_-"))))
-           (quoted (lambda (q)
-                     `(seq ,q (zero-or-more (or (seq "\\" (not (in "\n")))
-                                                (not (in ,q "\\\n"))))
-                           ,q)))
+           (quoted (lambda (q) (carve--quoted-rx q)))
            (value `(or ,(funcall quoted "\"") ,(funcall quoted "'")
                        (one-or-more (not (in " \t\"'\\|}\n" ,value-stops))))))
       `(or ,carve--language-item-rx
@@ -643,9 +648,7 @@ VALUE-STOPS is a string of further characters an unquoted value stops at."
   "Match a block-attribute line, a run of glued blocks (C2-B-093).")
 
 (defconst carve--opener-attribute-parts
-  (let ((title '(seq "\"" (zero-or-more (or (seq "\\" (not (in "\n")))
-                                              (not (in "\"\\\n"))))
-                     "\""))
+  (let ((title (carve--quoted-rx "\""))
         (label '(seq "[" (zero-or-more (not (in "]\n"))) "]")))
     (list title label
           `(seq (group (one-or-more ,carve--attribute-block-rx))
