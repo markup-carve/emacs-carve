@@ -3139,3 +3139,20 @@ last part applies nothing (C2-B-254)."
     (ert-info (src)
       (should (carve-test--face-includes
                (carve-test--face-at src "*body*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-paragraph-transitions ()
+  "Distinguish a sibling definition from a lazy paragraph marker."
+  (dolist (src '("> - item\nlazy\n>   %%%\n>   *hidden*\n> *visible*"
+                 ":: term\n: first\n: %%%\n  *hidden*\n%%%\n*visible*"
+                 "- %%%\n  hidden\n> %%%\n> *hidden*\n%%%\n*visible*"
+                 "- - > first\n    > %%%\n    > *hidden*\n%%%\n*visible*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (dolist (src '("text\n> quote\n- %%%\n  *body*\n*out*"
+                 "text\n---\n- %%%\n  *body*\n*out*"
+                 "::: note\n[^a]: %%%\n  *body*\n:::\n*out*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*body*") 'carve-bold-face)))))

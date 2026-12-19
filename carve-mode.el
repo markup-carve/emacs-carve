@@ -386,7 +386,7 @@ During REPLAY a padded task box still leaves an ordinary list item."
   (save-match-data
     (let ((case-fold-search nil))
       (cond
-       ((looking-at "\\[\\^") (bolp))
+       ((looking-at "\\[\\^") (and (bolp) (not (carve--inside-div-p))))
        ((looking-at ": ") (carve--description-line-p))
        ((looking-at (rx "." (* (regexp carve--marker-attribute-re)) (+ " ") ". ")) nil)
        ((looking-at (rx (group (+ (in "a-zA-Z"))) (group (in ".)"))))
@@ -881,6 +881,11 @@ LENGTHS are the colon runs of the divs open below the line at POS.")
               (>= (caar carve--open-divs) carve--verbatim-scanned))
     (pop carve--open-divs)))
 
+(defun carve--inside-div-p ()
+  "Return non-nil if a div is open immediately before this line."
+  (let ((pos (line-beginning-position)))
+    (cdr (seq-find (lambda (entry) (< (car entry) pos)) carve--open-divs))))
+
 (defun carve--scan-div ()
   "Record the `:::' line at point in `carve--open-divs'.
 A bare run closes the innermost div it is long enough for (C2-B-125)."
@@ -1054,9 +1059,13 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
 (defvar-local carve--host-lines nil
   "Cache keys indexed by physical line start for suffix invalidation.")
 
+(defvar-local carve--last-host-pos 0
+  "Upper bound on cached host positions.")
+
 (defun carve--remember-host (pos host state)
   "Store STATE for HOST at POS and index the key for edits."
   (unless carve--host-lines (setq carve--host-lines (make-hash-table :test 'eql)))
+  (setq carve--last-host-pos (max pos carve--last-host-pos))
   (let ((key (cons pos host)))
     (unless (gethash key carve--host-cache)
       (push key (gethash pos carve--host-lines)))
@@ -1070,16 +1079,23 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
         (widen)
         (goto-char beg)
         (beginning-of-line)
-        (let ((more t))
-          (while more
+        (let ((more t) (last carve--last-host-pos))
+          (setq carve--last-host-pos (min last (max 0 (1- (point)))))
+          (while (and more (<= (point) last))
             (dolist (key (gethash (point) carve--host-lines))
               (remhash key carve--host-cache))
             (remhash (point) carve--host-lines)
             (setq more (and (not (eobp)) (zerop (forward-line 1))))))))))
 
+(defun carve--lazy-body-marker-p (state)
+  "Return non-nil when STATE keeps a body marker in the paragraph."
+  (or (eq (cadr state) 'prose)
+      (and (eq (cadr state) 'definition)
+           (not (looking-at (rx (or ": " "[^")))))))
+
 (defun carve--replay-markers (base columns state)
   "Read body markers relative to BASE, extending COLUMNS under STATE."
-  (when (and (not (memq (cadr state) '(prose definition)))
+  (when (and (not (carve--lazy-body-marker-p state))
              (carve--ordered-interruption-p state (- (current-column) base)))
     (while (and (looking-at carve--fence-item-re)
                 (carve--valid-body-prefix-p t)
@@ -1107,7 +1123,7 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
          (width (and (looking-at (rx (group (>= 3 ?:)) (+ " ") "|"))
                      (length (match-string 1))))
          (paragraph (and (not width)
-                         (not (looking-at (rx (or "```" "%%%" "> " ":: " "---"))))
+                         (or lazy (not (looking-at (rx (or "```" "%%%" "> " ":: " "---")))))
                          (or lazy (eq (carve--line-kind) 'text))
                          (cond ((null active) 'prose)
                                ((or definition (and lazy (eq (cadr state) 'definition)))
@@ -1131,7 +1147,10 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
 
 (defun carve--next-host-state (host state)
   "Read a line under HOST given STATE (line block, paragraph, columns)."
-  (when (carve--enter-replay-host host)
+  (if (not (carve--enter-replay-host host))
+      (and (cadr state) (not (looking-at "[ \t]*$"))
+           (memq (carve--line-kind) '(text indented opener caption comment))
+           state)
     (let* ((base (current-column))
            (pad (progn (skip-chars-forward " \t") (- (current-column) base))))
       (cond
@@ -3357,7 +3376,7 @@ can reach."
                        (setq base (save-excursion (goto-char end) (current-column))))
               (when (or (not (carve--valid-body-prefix-p))
                         (and (not item)
-                             (or (memq (cadr (carve--prior-host-state host)) '(prose definition))
+                             (or (carve--lazy-body-marker-p (carve--prior-host-state host))
                                  (not (carve--ordered-interruption-p
                                        (carve--prior-host-state host)
                                        (- (current-column) base))))))
@@ -3382,7 +3401,10 @@ can reach."
         (when (and (< (current-column) pad)
                    (not (carve--in-paragraph-p))
                    (looking-at carve--fence-item-re))
-          (goto-char (match-end 0))
+          (while (and (looking-at carve--fence-item-re)
+                      (carve--valid-body-prefix-p))
+            (goto-char (match-end 0))
+            (skip-chars-forward " \t"))
           (and (looking-at carve--quote-prefix-re)
                (>= (seq-count (lambda (c) (eq c ?>)) (match-string 0)) depth)))))))
 
@@ -3390,7 +3412,10 @@ can reach."
   "Return non-nil if the quote markers here belong to containers."
   (and (carve--item-prefix-active-p)
        (or (zerop (carve--quote-depth))
-           (and (or (not (carve--paragraph-state t))
+           (and (or (save-excursion
+                      (and carve--host-cache (zerop (forward-line -1))
+                           (gethash (cons (point) 'opaque) carve--host-cache)))
+                    (not (carve--paragraph-state t))
                     (carve--continued-quote-p)
                     (carve--item-quote-continuation-p))
                 (not (carve--nested-quote-lazy-p))))))
