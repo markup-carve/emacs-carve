@@ -3085,3 +3085,24 @@ last part applies nothing (C2-B-254)."
     (goto-char (point-min))
     (should-not (looking-at carve--comment-fence-re))
     (should-not (looking-at carve--verbatim-fence-re))))
+
+(ert-deftest carve-test-fence-body-prefix-grammar ()
+  "Compare valid body openers and marker-shaped prose."
+  (dolist (src '("a. %%%\n  *body*\n  %%%\n*out*"
+                 "- item\n# lazy\n  %%%\n  *body*\n*out*"
+                 "- > item\n  > two\n  > %%%\n  > *body*\n%%%\n*out*"
+                 "- > - item\n  >   %%%\n  >   *body*\n  > *out*"
+                 ":: Term\n: %%%\n  *body*\n%%%\n*out*"
+                 "[^n]: %%%\n  *body*\n%%%\n*out*"
+                 "::: |{.x}\n%%%\n*body*\n:::\n*out*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*body*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*out*") 'carve-bold-face))))
+  (dolist (src '("- first\n  2. %%%\n   *body*\n*out*"
+                 "civil.  %%%\n   *body*\n*out*"
+                 "1234567890. %%%\n *body*\n*out*"
+                 "::: |\n> ```\n*body*\n:::\n*out*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*body*") 'carve-bold-face)))))

@@ -321,13 +321,45 @@ the author did not type."
   "One or more block quote markers at the start of a line.")
 
 (defconst carve--fence-item-re
-  (rx (or (seq (or (in "-*") "." (seq (+ digit) (in ".)"))
-                   (seq (or (in "a-zA-Z") (>= 2 (in "ivxlcdmIVXLCDM"))) ")"))
-               (* "{" (* (not (in "}\n"))) "}") " ")
-          (seq (or (in "a-zA-Z") (>= 2 (in "ivxlcdmIVXLCDM"))) "."
-               (* "{" (* (not (in "}\n"))) "}") "  "))
-      (opt "[" (in ?\s ?x ?X ?_ ?/ ?! ?- ?> ??) "]" " "))
-  "A candidate item prefix including an optional task marker.")
+  (rx (or ": " (seq "[^" (+ (not (in "[]\n"))) "]: ")
+          (seq (or (in "-*") "." (seq (** 1 9 digit) (in ".)"))
+                   (seq (or (in "a-zA-Z") (** 2 9 (in "ivxlcdmIVXLCDM"))) (in ".)")))
+               (* "{" (* (not (in "}\n"))) "}") " "
+               (opt (opt " ") "[" (in ?\s ?x ?X ?_ ?/ ?! ?- ?> ??) "]" " "))))
+  "Candidate body prefix, validated by `carve--valid-body-prefix-p'.")
+
+(defconst carve--roman-marker-re
+  (rx string-start (** 0 3 "m")
+      (or "cm" "cd" (seq (opt "d") (** 0 3 "c")))
+      (or "xc" "xl" (seq (opt "l") (** 0 3 "x")))
+      (or "ix" "iv" (seq (opt "v") (** 0 3 "i"))) string-end)
+  "Canonical Roman numerals (C2-B-036).")
+
+(defun carve--valid-body-prefix-p ()
+  "Check marker spelling, task spacing and description context at point."
+  (save-match-data
+    (let ((case-fold-search nil))
+      (cond
+       ((looking-at ": ") (carve--description-line-p))
+       ((looking-at "\\. \\. ") nil)
+       ((looking-at (rx (group (+ (in "a-zA-Z"))) (group (in ".)"))))
+        (let* ((word (match-string 1))
+               (upper (equal word (upcase word)))
+               (initial (and upper (equal (match-string 2) "."))))
+          (and (or (= (length word) 1)
+                   (and (or upper (equal word (downcase word)))
+                        (string-match-p carve--roman-marker-re (downcase word))))
+               (carve--task-spacing-p initial))))
+       (t (carve--task-spacing-p nil))))))
+
+(defun carve--task-spacing-p (initial)
+  "Check required spaces before a task box for an INITIAL or other marker."
+  (save-excursion
+    (skip-chars-forward "^ {\n")
+    (while (looking-at "{[^}\n]*}") (goto-char (match-end 0)))
+    (and (or (not initial) (looking-at "  "))
+         (not (looking-at (concat (if initial "   " "  ")
+                                  "\\[[ xX_/!>?-]\\] "))))))
 
 (defconst carve--fence-prefix-re
   (rx line-start (zero-or-more (in " \t"))
@@ -1024,8 +1056,10 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
 
 (defun carve--body-marker-p ()
   "Return non-nil at a body marker requiring indented continuations."
-  (or (and (looking-at carve--marker-line-re)
-           (not (carve--in-paragraph-p)))
+  (or (and (looking-at carve--fence-item-re)
+           (carve--valid-body-prefix-p)
+           (not (carve--in-paragraph-p))
+           (not (looking-at "\\[\\^")))
       (and (looking-at ": ") (carve--description-line-p))
       (and (looking-at (rx "[^" (+ (not (in "]\n"))) "]:" (+ " ") (not (in " \t\n"))))
            (not (carve--in-paragraph-p)))))
@@ -1037,8 +1071,8 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
     (when (looking-at carve--fence-item-re)
       (goto-char (match-end 0))
       (skip-chars-forward " \t")
-      (while (and (looking-at carve--marker-line-re)
-                  (looking-at carve--fence-item-re))
+      (while (and (looking-at carve--fence-item-re)
+                  (carve--valid-body-prefix-p))
         (push (1+ (- (current-column) base)) columns)
         (goto-char (match-end 0))
         (skip-chars-forward " \t"))))
@@ -1050,21 +1084,35 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
 
 (defun carve--replay-content (state base pad)
   "Read content at PAD from BASE with the prior container STATE."
-  (let* ((lazy (and (cadr state) (eq (carve--line-kind) 'text)))
+  (let* ((lazy (and (cadr state) (memq (carve--line-kind) '(text opener caption))))
          (columns (if lazy (cddr state)
                     (seq-drop-while (lambda (n) (> n pad)) (cddr state))))
          (active (carve--replay-markers base columns))
          (width (and (looking-at (rx (group (>= 3 ?:)) (+ " ") "|"
-                                     (or (in " \t") line-end)))
+                                     (or (in " \t{") line-end)))
                      (length (match-string 1))))
          (paragraph (and active (not width)
                          (not (looking-at (rx (or "```" "%%%" "> "))))
                          (eq (carve--line-kind) 'text))))
     (cons width (cons paragraph active))))
 
+(defun carve--enter-replay-host (host)
+  "Enter HOST on a continuation or on the line opening its items."
+  (catch 'outside
+    (dolist (part host)
+      (skip-chars-forward " \t")
+      (cond
+       ((eq part 'quote)
+        (unless (looking-at ">\\(?: \\|$\\)") (throw 'outside nil))
+        (goto-char (match-end 0)))
+       ((and (looking-at carve--fence-item-re) (carve--valid-body-prefix-p))
+        (goto-char (match-end 0)))
+       ((< (current-column) part) (throw 'outside nil))))
+    t))
+
 (defun carve--next-host-state (host state)
   "Read a line under HOST given STATE (line block, paragraph, columns)."
-  (when (carve--enter-host host)
+  (when (carve--enter-replay-host host)
     (let* ((base (current-column))
            (pad (progn (skip-chars-forward " \t") (- (current-column) base))))
       (cond
@@ -3252,14 +3300,22 @@ can reach."
   (save-excursion
     (goto-char pos)
     (beginning-of-line)
-    (let ((tab-width 4) host)
-      (while (looking-at "[ \t]*> ")
-        (goto-char (match-end 0))
+    (let ((tab-width 4) host (base 0) width)
+      (while (progn
+               (skip-chars-forward " \t")
+               (setq width (carve--line-block-width (carve--prior-host-state host)
+                                                    (- (current-column) base)))
+               (and (not width) (looking-at "> ")))
+        (forward-char 2)
+        (setq base (current-column))
         (push 'quote host))
-      (let ((base (current-column)))
-        (skip-chars-forward " \t")
-        (carve--line-block-width (carve--prior-host-state host)
-                                 (- (current-column) base))))))
+      width)))
+
+(defun carve--ordered-interruption-p (state pad)
+  "Check whether an ordered marker at PAD can interrupt a paragraph in STATE."
+  (or (not (and (cadr state) (>= pad (or (nth 2 state) 0))))
+      (not (looking-at (rx (+ (in "a-zA-Z0-9")) (in ".)"))))
+      (looking-at (rx (or (seq (* "0") "1") (in "aAiI")) (in ".)")))))
 
 (defun carve--item-prefix-active-p ()
   "Reject lazy item markers and initials before a candidate fence."
@@ -3276,9 +3332,12 @@ can reach."
             (if (eq (char-after) ?>)
                 (progn (push 'quote host)
                        (setq base (save-excursion (goto-char end) (current-column))))
-              (when (or (not (looking-at carve--marker-line-re))
-                        (looking-at "\\. \\. ")
-                        (and (not item) (carve--in-paragraph-p)))
+              (when (or (not (carve--valid-body-prefix-p))
+                        (and (not item)
+                             (or (carve--in-paragraph-p)
+                                 (not (carve--ordered-interruption-p
+                                       (carve--prior-host-state (reverse host))
+                                       (- (current-column) base))))))
                 (throw 'invalid nil))
               (setq item t))
             (goto-char end)))
@@ -3292,7 +3351,10 @@ can reach."
     (beginning-of-line)
     (skip-chars-forward " \t")
     (let ((pad (current-column)) (depth (carve--quote-depth)))
-      (when (and (> pad 0) (zerop (forward-line -1)))
+      (when (> pad 0)
+        (while (and (zerop (forward-line -1))
+                    (>= (carve--quote-depth) depth)
+                    (not (bobp))))
         (skip-chars-forward " \t")
         (when (and (< (current-column) pad)
                    (not (carve--in-paragraph-p))
