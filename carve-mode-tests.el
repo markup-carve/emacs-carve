@@ -3244,3 +3244,20 @@ last part applies nothing (C2-B-254)."
       (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
       (should (carve-test--face-includes
                (carve-test--face-at src "*visible*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-structural-interruptions ()
+  "Replay structural markers before settling the current item."
+  (dolist (src '("- item\n\n  %%%\n  x\n+\n*hidden*\n  %%%\n*visible*"
+                 "- item\n%% #region foo\n  %%%\n  body\n*hidden*\n%%%\n*visible*\n%% #endregion"
+                 "> - item\n- next\n>   %%%\n>   *hidden*\n> *visible*"
+                 "> quote\n> ***\n- %%%\n  *hidden*\n%%%\n*visible*"
+                 "- ::: note\n  a\n- %%%\n  *hidden*\n%%%\n*visible*"
+                 "- # Heading\n  > %%%\n  > *hidden*\n%%%\n*visible*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (dolist (src '("- > quote\n  2. %%%\n    *body*\n*after*"
+                 ":: Term\n: a\n[^n]: %%%\n   *body*\n*after*"))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*body*") 'carve-bold-face))))

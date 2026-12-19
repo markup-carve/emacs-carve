@@ -1095,9 +1095,10 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
   (or (eq (cadr state) 'prose)
       (and (consp (cadr state)) (not (nth 2 state)))
       (and (eq (cadr state) 'item) (looking-at "\\[\\^"))
-      (and (eq (cadr state) 'definition)
+      (and (eq (cadr state) 'div-prose) (>= pad (or (nth 2 state) 0)))
+      (and (memq (cadr state) '(definition footnote))
            (< pad (or (nth 2 state) 1))
-           (not (looking-at (rx (or ": " "[^")))))))
+           (not (looking-at (if (eq (cadr state) 'footnote) "\\[\\^" ": "))))))
 
 (defun carve--replay-markers (base columns state)
   "Read body markers relative to BASE, extending COLUMNS under STATE."
@@ -1142,10 +1143,14 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
 (defun carve--replay-content (state base pad)
   "Read content at PAD from BASE with the prior container STATE."
   (let* ((kind (carve--line-kind))
-         (definition (looking-at (rx (or ": " "[^"))))
+         (definition (cond ((looking-at ": ") 'definition)
+                           ((looking-at "\\[\\^") 'footnote)))
          (lazy (and (cadr state) (not (eq (cadr state) 'div)) (not (integerp (cadr state)))
                     (not (and (consp (cadr state))
-                              (looking-at (rx (+ ">" (* (in " \t"))) line-end))))
+                              (save-excursion
+                                (when (looking-at carve--quote-prefix-re)
+                                  (goto-char (match-end 0))
+                                  (or (eolp) (eq (carve--line-kind) 'block))))))
                     (or (memq kind '(text opener caption))
                         (and (eq kind 'marker)
                              (or (carve--lazy-body-marker-p state pad)
@@ -1165,9 +1170,11 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
                          (or lazy depth)
                          (cond ((and lazy (consp (cadr state))) (cadr state))
                                ((and (not lazy) depth (> depth 0)) (cons 'quote depth))
-                               ((or (null active) (eq (cadr state) 'div)) 'prose)
-                               ((or definition (and lazy (eq (cadr state) 'definition)))
-                                'definition)
+                               ((null active) 'prose)
+                               ((memq (cadr state) '(div div-prose)) 'div-prose)
+                               (definition)
+                               ((and lazy (memq (cadr state) '(definition footnote)))
+                                (cadr state))
                                (t 'item))))))
     (when (and active (not width) (looking-at (rx (>= 3 ?:) (* " ") (not (in " \t\n:")))))
       (setq paragraph 'div))
@@ -1187,11 +1194,20 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
        ((< (current-column) part) (throw 'outside nil))))
     t))
 
+(defun carve--region-marker-p ()
+  "Recognize a structural region marker under C2-B-217."
+  (let ((case-fold-search nil))
+    (looking-at
+     (rx "%%" (* (in " \t")) "#"
+         (or (seq "region" (+ (in " \t")) (in "a-zA-Z_") (* (in "a-zA-Z0-9_-")))
+             (seq "endregion" (opt (+ (in " \t")) (in "a-zA-Z_") (* (in "a-zA-Z0-9_-")))))
+         (* (in " \t")) line-end))))
+
 (defun carve--next-host-state (host state)
   "Read a line under HOST given STATE (line block, paragraph, columns)."
   (if (not (carve--enter-replay-host host))
       (and (cadr state) (not (looking-at "[ \t]*$"))
-           (memq (carve--line-kind) '(text indented opener caption comment))
+           (memq (carve--line-kind) '(text indented opener caption comment marker))
            state)
     (let* ((base (current-column))
            (pad (progn (skip-chars-forward " \t") (- (current-column) base))))
@@ -1204,6 +1220,8 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
                  (>= (length (match-string 1)) (car state)))
             (cons nil (cons nil (cddr state)))
           (cons (car state) (cons 'stanza (cddr state)))))
+       ((carve--region-marker-p)
+        (cons nil (cons nil (seq-drop-while (lambda (n) (> n pad)) (cddr state)))))
        ((looking-at "%%\\(?:[^%]\\|$\\)")
         (if (not (save-excursion
                    (and (zerop (forward-line -1))
@@ -1319,6 +1337,21 @@ A comment CLOSER can occur after only some of the markers."
         (carve--remember-host (line-beginning-position) 'implicit t)))
     end))
 
+(defun carve--fence-attachment-p ()
+  "Check the standalone plus and target before dropping a fence host."
+  (and (looking-at (rx "+" (* (in " \t")) line-end))
+       (save-excursion
+         (forward-line -1)
+         (not (looking-at (rx (* (in " \t>")) line-end))))
+       (save-excursion
+         (forward-line 1)
+         (while (and (looking-at "[ \t]*%%\\(?:[^%]\\|$\\)")
+                     (not (save-excursion (skip-chars-forward " \t")
+                                          (carve--region-marker-p))))
+           (forward-line 1))
+         (and (not (eobp)) (not (looking-at "[ \t]\\|$"))
+              (not (carve--region-marker-p))))))
+
 (defun carve--scan-fence-end (opener run)
   "Find the bounds of the closer for RUN at OPENER (C2-B-109 to C2-B-111).
 A container end acts as an empty closer on the last owned line."
@@ -1334,6 +1367,8 @@ A container end acts as an empty closer on the last owned line."
         (catch 'end
           (while (not (eobp))
             (let ((start (point)))
+              (when (and host (not width) (carve--fence-attachment-p))
+                (setq host nil))
               (when (or (not (carve--enter-host host (and comment bare)))
                         (and boundary (looking-at boundary)))
                 (throw 'end (cons (1- start) (1- start))))
@@ -3420,7 +3455,8 @@ can reach."
 
 (defun carve--ordered-interruption-p (state pad)
   "Check whether an ordered marker at PAD can interrupt a paragraph in STATE."
-  (or (not (and (memq (cadr state) '(item definition)) (>= pad (or (nth 2 state) 0))))
+  (or (not (and (or (memq (cadr state) '(item definition footnote))
+                    (consp (cadr state))) (>= pad (or (nth 2 state) 0))))
       (not (looking-at (rx (+ (in "a-zA-Z0-9")) (in ".)"))))
       (looking-at (rx (or (seq (* "0") "1") (in "aAiI")) (in ".)")))))
 
@@ -3485,7 +3521,8 @@ can reach."
      ((consp paragraph)
       (and (<= depth (cdr paragraph))
            (>= (current-indentation) (or (nth 2 state) 0))))
-     ((eq paragraph 'definition) nil)
+     ((integerp paragraph) (<= (current-indentation) paragraph))
+     ((memq paragraph '(definition footnote)) nil)
      ((save-excursion
         (and carve--host-cache (zerop (forward-line -1))
              (gethash (cons (point) 'opaque) carve--host-cache))))
