@@ -3399,3 +3399,20 @@ last part applies nothing (C2-B-254)."
            'carve-bold-face))
   (should (eq (carve-test--face-at "- ::: |\n  stanza\n```\ncode\n```\n  ```js {.x}\n*body*"
                                    "{.x}") 'carve-attribute-face)))
+
+(ert-deftest carve-test-fence-selected-owner ()
+  "A dedent selects the outer item and its attachment rules."
+  (dolist (src '("- a\n\n  :: t\n  : d\n- %%%\n  *hidden*\n*out*"
+                 "- [x] :: A\n      : %%%\n        *hidden*\n*out*"
+                 "-{.x} :: A\n      : %%%\n        *hidden*\n*out*"
+                 "- :: t\n  : d\n  %%%\n  x\n+\n*hidden*\n%%%\n*out*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*out*") 'carve-bold-face))))
+  (dolist (src '(":: t\n: d\n\n\n\n: %%%\n  *visible*"
+                 "10. :: t\n      2. %%%\n         *visible*"
+                 "> ::: |\n> stanza\n> %%%\n>\n*visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face)))))

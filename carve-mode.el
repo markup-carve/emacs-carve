@@ -1160,6 +1160,10 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
       (and (or (eq (carve--replay-paragraph state) 'quote) (memq (carve--replay-paragraph state) '(item attachment))) (looking-at "\\[\\^"))
       (and (eq (carve--replay-paragraph state) 'div-prose) (>= pad (or (carve--body-column-at state) 0)))
       (and (memq (carve--replay-paragraph state) '(definition footnote))
+           (not (seq-some (lambda (body)
+                            (and (eq (carve--body-kind body) 'item)
+                                 (< pad (carve--body-column body))))
+                          (carve--replay-bodies state)))
            (< pad (or (carve--body-column-at state) 1))
            (not (looking-at (if (eq (carve--replay-paragraph state) 'footnote) "\\[\\^" ": "))))))
 
@@ -1280,7 +1284,7 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
         (goto-char (match-end 0)))
        ((and (looking-at carve--fence-item-re) (carve--valid-body-prefix-p))
         (goto-char (match-end 0)))
-       ((< (carve--source-column) part) (throw 'outside nil))))
+       ((< (carve--source-column) (carve--body-column part)) (throw 'outside nil))))
     t))
 
 (defun carve--region-marker-p ()
@@ -1362,10 +1366,9 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
         (push (cons host state) (carve--host-line-states (carve--host-line-at (point)))))
       state)))
 
-(defun carve--matching-column (pad bodies)
+(defun carve--matching-body (pad bodies)
   "Find the innermost of BODIES continued by PAD columns."
-  (let ((body (seq-find (lambda (b) (<= (carve--body-column b) pad)) bodies)))
-    (when body (carve--body-column body))))
+  (seq-find (lambda (body) (<= (carve--body-column body) pad)) bodies))
 
 (defun carve--fence-host (opener)
   "Return quote markers and minimum continuation columns before OPENER."
@@ -1377,7 +1380,7 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
         (skip-chars-forward " \t" opener)
         (let* ((pad (- (carve--source-column) base))
                (item (and (not explicit) (> pad 0)
-                          (carve--matching-column pad
+                          (carve--matching-body pad
                                     (carve--replay-bodies (carve--prior-host-state (reverse host)))))))
           (when item (push item host))
           (cond
@@ -1386,10 +1389,11 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
             (setq base (carve--source-column))
             (push 'quote host))
            ((looking-at carve--fence-item-re)
-            (let ((width (- (1+ pad) (or item 0))))
-              (if (integerp (car host))
-                  (setcar host (+ width (car host)))
-                (push width host)))
+            (let* ((outer (and (carve--body-p (car host)) (pop host)))
+                   (width (+ (1+ pad) (if (and outer (not item))
+                                          (carve--body-column outer) 0)))
+                   (kind (pcase (char-after) (?: 'description) (?\[ 'footnote) (_ 'item))))
+              (push (carve--body width kind) host))
             (setq explicit t base (1+ (carve--source-column)))
             (goto-char (match-end 0)))
            (t (goto-char opener)))))
@@ -1411,7 +1415,7 @@ A comment CLOSER can occur after only some of the markers."
             (skip-chars-forward " \t")
             (unless (looking-at ">\\(?: \\|$\\)") (throw 'outside nil))
             (goto-char (match-end 0)))
-        (let ((target (+ (current-column) part)))
+        (let ((target (+ (current-column) (carve--body-column part))))
           (while (and (< (current-column) target) (memq (char-after) '(32 9)))
             (forward-char))
           (unless (or (eolp) (>= (current-column) target))
@@ -1457,23 +1461,12 @@ A comment CLOSER can occur after only some of the markers."
   "Check whether HOST at OPENER ends in an item or quote."
   (save-excursion
     (goto-char opener)
-    (let* ((quote (eq (car (last host)) 'quote))
+    (let* ((inner (car (last host)))
+           (quote (eq inner 'quote))
            (state (carve--prior-host-state (if quote host (butlast host))))
-           (body (car (carve--replay-bodies state)))
-           explicit)
-      (beginning-of-line)
-      (while (progn (skip-chars-forward " \t" opener)
-                    (and (< (point) opener)
-                         (looking-at (rx (or "> " (regexp carve--fence-item-re))))))
-        (setq explicit (pcase (char-after) (?> 'quote) ((or ?: ?\[) 'definition) (_ 'item)))
-        (goto-char (match-end 0)))
-      (cond
-       ((eq explicit 'definition) nil)
-       ((eq explicit 'item) t)
-       ((and (carve--replay-divs state)
-             (eq (cdar (carve--replay-divs state)) body)) nil)
-       (quote t)
-       (t (and body (eq (carve--body-kind body) 'item)))))))
+           (div (car (carve--replay-divs state))))
+      (and (or quote (eq (carve--body-kind inner) 'item))
+           (not (and div (eq (cdr div) (unless quote inner))))))))
 
 (defun carve--scan-fence-end (opener run)
   "Find the bounds of the closer for RUN at OPENER (C2-B-109 to C2-B-111).
@@ -1495,7 +1488,6 @@ A container end acts as an empty closer on the last owned line."
         (catch 'end
           (while (not (eobp))
             (let ((start (point)))
-              (when (and stanza (looking-at "[ \t]*$")) (setq stanza nil))
               (when (and host (not width) (carve--fence-attachment-p)
                          (carve--attachment-host-p opener host))
                 (setq host nil))
@@ -1505,6 +1497,7 @@ A container end acts as an empty closer on the last owned line."
                                                       (not (carve--region-marker-p)))))))
                         (and boundary (looking-at boundary)))
                 (throw 'end (cons (1- start) (1- start))))
+              (when (and stanza (looking-at "[ \t]*$")) (setq stanza nil))
               (when (looking-at bare)
                 (throw 'end (cons (point) (line-end-position)))))
             (forward-line 1))
@@ -2439,11 +2432,24 @@ A marker takes its space or ends the line: `>>' and `>+' are no markers."
   (and (>= (car (carve--cm-depth line)) d) (carve--cm-strip line d)))
 
 
+(defun carve--item-term-at-p (line column)
+  "Check for an item-hosted term at COLUMN in LINE."
+  (with-temp-buffer
+    (insert line)
+    (goto-char (point-min))
+    (skip-chars-forward " \t")
+    (while (and (not (looking-at ": "))
+                (looking-at carve--fence-item-re)
+                (carve--valid-body-prefix-p t))
+      (goto-char (match-end 0))
+      (skip-chars-forward " \t"))
+    (and (= (carve--source-column) column) (looking-at ":: "))))
+
 (defun carve--cm-term-above-p (lines j d c)
   "Non-nil when the `:' line J of LINES, D quotes deep, follows a term at C.
 An earlier description at C has the same answer as this line, so its verdict
 is reused from the walk cache."
-  (let ((k (1- j)) (lazy nil) (result 'walk)
+  (let ((k (1- j)) (lazy nil) (blanks 0) (result 'walk)
         (table (and carve--cm-offsets (carve--cm-cache-table)))
         passed)
     (while (eq result 'walk)
@@ -2456,15 +2462,14 @@ is reused from the walk cache."
                (string-match-p "\\`[ \t>]*%%%+[ \t]*\\'" (aref lines k))))
          ((null kc) (setq result nil))
          ;; A blank line above a lazy line ends the term before it.
-         ((carve--cm-blank kc) (when lazy (setq result nil)))
+         ((carve--cm-blank kc)
+          (setq blanks (1+ blanks))
+          (when (or lazy (>= blanks 3)) (setq result nil)))
+         ((and carve--cm-offsets (carve--implicit-end-p (aref carve--cm-offsets k)))
+          (setq result nil))
          ((> (carve--cm-ind kc) c))
          ((< (carve--cm-ind kc) c)
-          ;; A term opened inside a list item: `- :: t'.
-          (setq result
-                (and (string-match
-                      "\\`[ \t]*\\(?:\\(?:[-*]\\|[0-9]+[.)]\\|[A-Za-z][.)]\\) +\\)+\\(::\\) "
-                      kc)
-                     (= (match-beginning 1) c))))
+          (setq result (carve--item-term-at-p kc c)))
          ((string-match-p (concat "\\`" carve--interrupter-line-re) kc) (setq result nil))
          ((string-match-p "\\`[ \t]*:: +[^ \t]" kc)
           (setq result (not (and carve--cm-offsets
@@ -2483,6 +2488,7 @@ is reused from the walk cache."
                 (setq result hit)))))
          ((string-match-p carve--cm-item-re kc) (setq result nil))
          (t (setq lazy t)))
+        (unless (and kc (carve--cm-blank kc)) (setq blanks 0))
         (setq k (1- k))))
     (unless carve--cm-hit-top
       (dolist (key passed) (puthash key result table)))
@@ -3585,7 +3591,7 @@ can reach."
 (defun carve--extend-quote-host (host pad)
   "Extend HOST with the next quote after PAD columns of indentation."
   (let ((item (and (> pad 0)
-                   (carve--matching-column pad
+                   (carve--matching-body pad
                              (carve--replay-bodies (carve--prior-host-state host))))))
     (append host (if item (list item 'quote) '(quote)))))
 
@@ -3607,8 +3613,9 @@ can reach."
 
 (defun carve--ordered-interruption-p (state pad)
   "Check whether an ordered marker at PAD can interrupt a paragraph in STATE."
-  (or (not (and (or (memq (carve--replay-paragraph state) '(item definition footnote))
-                    (eq (carve--replay-paragraph state) 'quote)) (>= pad (or (carve--body-column-at state) 0))))
+  (or (not (and (or (memq (carve--replay-paragraph state) '(item definition footnote quote))
+                    (and (carve--replay-bodies state)
+                         (eq (carve--replay-paragraph state) 'label))) (>= pad (or (carve--body-column-at state) 0))))
       (not (looking-at (rx (+ (in "a-zA-Z0-9")) (in ".)"))))
       (looking-at (rx (or (seq (* "0") "1") (in "aAiI")) (in ".)")))))
 
