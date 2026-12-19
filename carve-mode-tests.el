@@ -2750,3 +2750,14 @@ last part applies nothing (C2-B-254)."
   (should (carve-test--face-includes
            (carve-test--face-at "\\{.x title=\"[text]{.inner}\"}\n" "{.inner}")
            'carve-attribute-face)))
+
+(ert-deftest carve-test-attribute-glued-behind-a-rejected-block ()
+  "A block glued behind a block with no host has none either (C2-I-036)."
+  (dolist (src '("a::{.x}{:toolongtag} t\n" ":::{.x}{:de}\n"
+                 "\\{.x title=\"[text]{.inner}\"}{:de}\n"))
+    (should-not (carve-test--face-includes
+                 (carve-test--face-at src "{:")
+                 'carve-attribute-face)))
+  (should (carve-test--face-includes
+           (carve-test--face-at "a :smile:{.x}{:de} t\n" "{:de}")
+           'carve-attribute-face)))

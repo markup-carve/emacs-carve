@@ -1793,11 +1793,12 @@ not escaped."
 
 (defun carve--inline-attribute-host-p (beg end)
   "Return non-nil when the attribute block from BEG to END has a host."
-  (and (or (memq (char-before beg) '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?>))
-           ;; A colon only as the end of a `:name:' symbol.
-           (carve--symbol-ends-at-p beg)
-           ;; The line-position hosts read the whole line, so only here.
-           (let* ((prefix (buffer-substring-no-properties
+  (and (cond
+        ((memq (char-before beg) '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?>)))
+        ;; A colon only as the end of a `:name:' symbol.
+        ((eq (char-before beg) ?:) (carve--symbol-ends-at-p beg))
+        ;; The line-position hosts read the whole line, so only here.
+        (t (let* ((prefix (buffer-substring-no-properties
                            (line-beginning-position) beg))
                   (suffix (buffer-substring-no-properties end (line-end-position)))
                   (bare (replace-regexp-in-string
@@ -1811,7 +1812,7 @@ not escaped."
                       (or (and (string-match-p ">" prefix)
                                (string-empty-p bare))
                           (string-match-p
-                           (concat "\\`" marker "[ \t]+\\'") bare))))))
+                           (concat "\\`" marker "[ \t]+\\'") bare)))))))
        (not (and (eq (char-before beg) ?\])
                  (save-match-data
                    (save-excursion
@@ -1819,14 +1820,25 @@ not escaped."
                      (and (re-search-backward "\\[\\^[^]\n]*\\]" (line-beginning-position) t)
                           (= (match-end 0) beg))))))))
 
+(defvar-local carve--rejected-attribute-end nil
+  "The `buffer-chars-modified-tick' and end of the last rejected block.")
+
 (defun carve--fontify-inline-attribute (limit)
   "Find an inline attribute block glued to a possible inline element before LIMIT."
   (catch 'found
     (while (re-search-forward carve--inline-attribute-re limit t)
-      (let ((beg (match-beginning 1))
-            (data (match-data)))
-        (if (carve--inline-attribute-host-p beg (match-end 1))
+      (let* ((beg (match-beginning 1))
+             (end (match-end 1))
+             (data (match-data))
+             (tick (buffer-chars-modified-tick))
+             ;; A block glued behind a rejected one has no host either: the
+             ;; run attaches or stays text as a whole (C2-I-036).
+             (glued-to-rejected (equal carve--rejected-attribute-end
+                                       (cons tick beg))))
+        (if (and (not glued-to-rejected)
+                 (carve--inline-attribute-host-p beg end))
             (progn (set-match-data data) (throw 'found t))
+          (setq carve--rejected-attribute-end (cons tick end))
           ;; A rejected block may hold a real one in a quoted value.
           (goto-char (1+ beg)))))
     nil))
