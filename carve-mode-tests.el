@@ -1209,12 +1209,17 @@ it means (markup-carve/emacs-carve#19)."
            'carve-attribute-face)))
 
 (ert-deftest carve-test-overlong-language-tag-is-prose ()
-  "A subtag is at most eight characters, so `{:toolongtag}' is prose.
-Emacs regexps have no lookahead, so this is the case that proves the
-trailing brace is doing the anchoring: without it the tag rule would
-take the first eight characters and fontify a partial block."
-  (should-not (carve-test--face-at "[x]{:toolongtag} t\n" "{:toolongtag}"))
-  (should-not (carve-test--face-at "{:toolongtag}\n" "{:toolongtag}")))
+  "A run of a language tag has no length limit in 0.2 (C2-I-030).
+`[x]{:toolongtag}' sets the language, as carve-js 0.2.3 renders it; the
+0.1 limit of eight characters is gone.  A run that is no tag still is
+prose: the trailing brace does the anchoring."
+  (should (carve-test--face-includes
+           (carve-test--face-at "[x]{:toolongtag} t\n" "{:toolongtag}")
+           'carve-attribute-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at "{:toolongtag}\npara\n" "{:toolongtag}")
+           'carve-attribute-face))
+  (should-not (carve-test--face-at "[x]{:too_long} t\n" "{:too_long}")))
 
 (ert-deftest carve-test-inline-attribute-block-does-not-cross-a-line ()
   "An inline attribute block may not span lines.
@@ -2721,3 +2726,16 @@ last part applies nothing (C2-B-254)."
   (should (carve-test--face-includes
            (carve-test--face-at "```js {.x}\nbody\n" "{.x}")
            'carve-attribute-face)))
+
+(ert-deftest carve-test-colon-glue-needs-a-symbol ()
+  "A colon before an inline attribute block attaches it only as a `:name:' end.
+`:::{.x}' and `a::{.x}' are text with the braces in them (C2-B-119);
+`:smile:{.x}' is a symbol with a class."
+  (dolist (src '(":::{.x}\nbody\n:::\n" "a::{.x} b\n" "x :a:b:{.x}\n" "x:ok:{.x}\n"))
+    (should-not (carve-test--face-includes
+                 (carve-test--face-at src "{.x}")
+                 'carve-attribute-face)))
+  (dolist (src '("x :smile:{.x} b\n" "x :+1:{.x} b\n" ":ok:{.x}\n" "x::ok:{.x}\n"))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "{.x}")
+             'carve-attribute-face))))

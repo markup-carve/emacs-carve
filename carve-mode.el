@@ -598,6 +598,13 @@ or at the start of the document it is prose too."
 
 ;;;; Verbatim regions
 
+(defconst carve--language-item-rx
+  '(seq ":" (opt (seq (one-or-more (in "a-zA-Z0-9"))
+                      (zero-or-more (seq "-" (one-or-more (in "a-zA-Z0-9")))))))
+  "The `rx' form of a language part `:tag' (C2-I-030).
+The tag is empty or runs of letters and digits joined by single hyphens;
+0.2 sets no length on a run.")
+
 (defconst carve--attribute-block-rx
   (let* ((name '(one-or-more (in "a-zA-Z0-9_-")))
          (key '(seq (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-"))))
@@ -609,11 +616,7 @@ or at the start of the document it is prose too."
                          ,q)))
          (value `(or ,(funcall quoted "\"") ,(funcall quoted "'")
                      (one-or-more (not (in " \t\"'\\|}\n")))))
-         ;; The language attribute (markup-carve/carve#1114): a colon, then
-         ;; an optional tag of 1-8 alphanumeric subtags joined by hyphens.
-         (lang-item '(seq ":" (opt (seq (repeat 1 8 (in "a-zA-Z0-9"))
-                                        (zero-or-more
-                                         (seq "-" (repeat 1 8 (in "a-zA-Z0-9"))))))))
+         (lang-item carve--language-item-rx)
          (item `(or ,lang-item
                     (seq (in ".#") ,name)
                     (seq ,key "=" ,value)
@@ -1745,9 +1748,7 @@ and a `]' must follow on the same line."
 ;;;; Font-lock keywords
 
 (defconst carve--inline-attribute-re
-  (let ((lang-item '(seq ":" (opt (seq (repeat 1 8 (in "a-zA-Z0-9"))
-                                      (zero-or-more
-                                       (seq "-" (repeat 1 8 (in "a-zA-Z0-9")))))))))
+  (let ((lang-item carve--language-item-rx))
     (rx-to-string
      `(group "{" (or (seq (in ".#") (in "a-zA-Z_")
                           (zero-or-more (not (in "}{\n"))))
@@ -1768,7 +1769,12 @@ and a `]' must follow on the same line."
              (bare (replace-regexp-in-string
                     "\\`[ \t]*\\(?:>[ \t]*\\)*" "" prefix))
              (marker "\\(?:[-*.]\\|[0-9]\\{1,9\\}[.)]\\|[a-zA-Z][.)]\\|[ivxlcdmIVXLCDM]+[.)]\\)"))
-        (when (and (or (memq (char-before beg) '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?> ?:))
+        (when (and (or (memq (char-before beg) '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?>))
+                       ;; A colon only as the end of a `:name:' symbol, which
+                       ;; no letter or digit stands right before.
+                       (string-match-p
+                        "\\(?:\\`\\|[^a-zA-Z0-9]\\):[a-zA-Z0-9+-][a-zA-Z0-9_+-]*:\\'"
+                        prefix)
                        (and (eq (char-before beg) ?|)
                             (string-match-p "\\`|" bare)
                             (string-match-p "\\`[ \t]*\\'" suffix))
