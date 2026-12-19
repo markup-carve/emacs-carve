@@ -3442,3 +3442,24 @@ last part applies nothing (C2-B-254)."
     (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face)))
   (should (eq (carve-test--face-at "- > ::: |\n- > text\n  > ```js\n  > *body*\n  > ```"
                                    "*body*") 'carve-code-face)))
+
+(ert-deftest carve-test-description-and-div-replay-boundaries ()
+  "Restore the innermost host across paragraph and opaque boundaries."
+  (should (carve-test--face-includes
+           (carve-test--face-at ":: term\n: first\n\n  second\n- %%%\n  *visible*"
+                                "*visible*") 'carve-bold-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at "- ::: note\n\n  text\n  - %%%\n    *visible*\n  :::"
+                                "*visible*") 'carve-bold-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at ":: term\n: ```\n  first\n\n\n\n  second\n  ```\n: %%%\n  *hidden*"
+                                "*hidden*") 'font-lock-comment-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at ":: term\n: first\n%% #region foo\n: %%%\n  *visible*"
+                                "*visible*") 'carve-bold-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at "1234567890. text\n- %%%\n  *visible*"
+                                "*visible*") 'carve-bold-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at "> - \t:: A\n>       : %%%\n>         *hidden*"
+                                "*hidden*") 'font-lock-comment-face)))

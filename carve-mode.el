@@ -1213,6 +1213,10 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
           (skip-chars-forward " \t")))
       (and (not (eolp))
            (or (eq (carve--line-kind) 'text)
+               (and (eq (carve--line-kind) 'marker)
+                    (looking-at (rx (+ alnum) (in ".)")))
+                    (not (and (looking-at carve--fence-item-re)
+                              (carve--valid-body-prefix-p t))))
                (and (eq (carve--line-kind) 'caption) (not (carve--caption-position-p))))
            depth))))
 
@@ -1236,7 +1240,7 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
          (columns (if lazy (carve--replay-bodies state)
                     (seq-drop-while (lambda (body) (> (carve--body-column body) pad)) (carve--replay-bodies state))))
          (active (carve--replay-markers base columns state))
-         (definition (and (not (eq active columns))
+         (definition (and active
                           (pcase (carve--body-kind (car active))
                             ('description 'definition) ('footnote 'footnote))))
          (width (and (looking-at (rx (group (>= 3 ?:)) (+ " ") "|"))
@@ -1253,7 +1257,8 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
                          (cond ((and lazy (eq (carve--replay-paragraph state) 'quote)) (carve--replay-paragraph state))
                                ((and (not lazy) depth (> depth 0)) 'quote)
                                ((and (eq active columns)
-                                     (memq (carve--replay-paragraph state) '(div div-prose)))
+                                     (carve--replay-divs state)
+                                     (eq (cdar (carve--replay-divs state)) (car active)))
                                 'div-prose)
                                ((null active) 'prose)
                                ((and (eq (carve--replay-paragraph state) 'footnote) (cdr active)) 'footnote)
@@ -2459,11 +2464,12 @@ A marker takes its space or ends the line: `>>' and `>+' are no markers."
   (and (>= (car (carve--cm-depth line)) d) (carve--cm-strip line d)))
 
 
-(defun carve--item-term-at-p (line column)
-  "Check for an item-hosted term at COLUMN in LINE."
+(defun carve--item-term-at-p (line column full)
+  "Check for an item-hosted term at COLUMN in LINE within FULL source."
   (with-temp-buffer
-    (insert line)
-    (goto-char (point-min))
+    (insert full)
+    (goto-char (- (point-max) (length line)))
+    (setq column (+ column (carve--source-column)))
     (skip-chars-forward " \t")
     (while (and (not (looking-at ": "))
                 (looking-at carve--fence-item-re)
@@ -2485,8 +2491,7 @@ is reused from the walk cache."
                   (carve--cm-content (aref lines k) d))))
         (cond
          ((and (>= k 0) carve--cm-offsets
-               (carve--opaque-start (aref carve--cm-offsets k))
-               (string-match-p "\\`[ \t>]*%%%+[ \t]*\\'" (aref lines k)))
+               (carve--opaque-start (aref carve--cm-offsets k)))
           (let ((start (carve--opaque-start (aref carve--cm-offsets k))))
             (while (and (> k 0) (> (aref carve--cm-offsets (1- k)) start))
               (setq k (1- k)))))
@@ -2500,8 +2505,14 @@ is reused from the walk cache."
          ((> (carve--cm-ind kc (aref lines k)) c)
           (when (string-match-p (concat "\\`" carve--interrupter-line-re) kc)
             (setq interrupted t)))
+         ((and carve--cm-offsets
+               (save-excursion
+                 (goto-char (- (+ (aref carve--cm-offsets k) (length (aref lines k))) (length kc)))
+                 (skip-chars-forward " \t")
+                 (carve--region-marker-p)))
+          (setq result nil))
          ((< (carve--cm-ind kc (aref lines k)) c)
-          (setq result (and (not interrupted) (carve--item-term-at-p kc c))))
+          (setq result (and (not interrupted) (carve--item-term-at-p kc c (aref lines k)))))
          ((string-match-p (concat "\\`" carve--interrupter-line-re) kc) (setq result nil))
          ((string-match-p "\\`[ \t]*:: +[^ \t]" kc)
           (setq result (not (or interrupted
