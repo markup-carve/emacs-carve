@@ -366,7 +366,7 @@ VALUE-STOPS is a string of further characters an unquoted value stops at."
   "One valid attribute block glued to a marker.")
 
 (defconst carve--fence-item-re
-  (rx (or ": " (seq "[^" (+ (not (in "[]\n"))) "]: ")
+  (rx (or ": " (seq "[^" (+ (or (not (in "[]\\\n")) (seq "\\" not-newline))) "]: ")
           (seq (or (in "-*") "." (seq (** 1 9 digit) (in ".)"))
                    (seq (or (in "a-zA-Z") (** 2 9 (in "ivxlcdmIVXLCDM"))) (in ".)")))
                (* (regexp carve--marker-attribute-re)) " "
@@ -386,7 +386,8 @@ During REPLAY a padded task box still leaves an ordinary list item."
   (save-match-data
     (let ((case-fold-search nil))
       (cond
-       ((looking-at "\\[\\^") (and (bolp) (not (carve--inside-div-p))))
+       ((looking-at "\\[\\^") (and (bolp) (not (looking-at "\\[\\^[ \t]*\\]"))
+                                     (not (carve--inside-div-p))))
        ((looking-at ": ") (carve--description-line-p))
        ((looking-at (rx "." (* (regexp carve--marker-attribute-re)) (+ " ") ". ")) nil)
        ((looking-at (rx (group (+ (in "a-zA-Z"))) (group (in ".)"))))
@@ -1091,7 +1092,7 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
 
 (defun carve--lazy-body-marker-p (state pad)
   "Check whether a marker at PAD continues the paragraph in STATE."
-  (or (eq (cadr state) 'prose)
+  (or (memq (cadr state) '(prose quoted))
       (and (eq (cadr state) 'definition)
            (< pad (or (nth 2 state) 1))
            (not (looking-at (rx (or ": " "[^")))))))
@@ -1132,7 +1133,8 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
   (let* ((kind (carve--line-kind))
          (definition (looking-at (rx (or ": " "[^"))))
          (lazy (and (cadr state) (not (integerp (cadr state)))
-                    (not (looking-at (rx (+ ">" (* (in " \t"))) line-end)))
+                    (not (and (eq (cadr state) 'quoted)
+                              (looking-at (rx (+ ">" (* (in " \t"))) line-end))))
                     (or (memq kind '(text opener caption))
                         (and (eq kind 'marker)
                              (or (carve--lazy-body-marker-p state pad)
@@ -1142,11 +1144,15 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
          (active (carve--replay-markers base columns state))
          (width (and (looking-at (rx (group (>= 3 ?:)) (+ " ") "|"))
                      (length (match-string 1))))
-         (paragraph (if (and (not lazy) (looking-at carve--heading-re))
-                        pad
+         (paragraph (if (and (not lazy)
+                             (looking-at (rx (or (** 1 6 ?#) (** 1 6 ?=) "::" "^")
+                                             (+ " ") (not (in " \t\n")))))
+                        (- (current-column) base)
                       (and (not width)
                          (or lazy (carve--paragraph-content-p))
-                         (cond ((null active) 'prose)
+                         (cond ((and (looking-at "> ")
+                                     (or (not lazy) (eq (cadr state) 'quoted))) 'quoted)
+                               ((null active) 'prose)
                                ((or definition (and lazy (eq (cadr state) 'definition)))
                                 'definition)
                                (t 'item))))))
@@ -1183,7 +1189,9 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
                  (>= (length (match-string 1)) (car state)))
             (cons nil (cons nil (cddr state)))
           (cons (car state) (cons 'stanza (cddr state)))))
-       ((looking-at "%%\\(?:[^%]\\|$\\)") state)
+       ((looking-at "%%\\(?:[^%]\\|$\\)")
+        (if (cadr state) state
+          (cons nil (cons nil (seq-drop-while (lambda (n) (> n pad)) (cddr state))))))
        (t (carve--replay-content state base pad))))))
 
 (defun carve--prior-host-state (host)
@@ -3379,7 +3387,7 @@ can reach."
 
 (defun carve--ordered-interruption-p (state pad)
   "Check whether an ordered marker at PAD can interrupt a paragraph in STATE."
-  (or (not (and (cadr state) (>= pad (or (nth 2 state) 0))))
+  (or (not (and (memq (cadr state) '(item definition)) (>= pad (or (nth 2 state) 0))))
       (not (looking-at (rx (+ (in "a-zA-Z0-9")) (in ".)"))))
       (looking-at (rx (or (seq (* "0") "1") (in "aAiI")) (in ".)")))))
 
@@ -3435,14 +3443,23 @@ can reach."
           (and (looking-at carve--quote-prefix-re)
                (>= (seq-count (lambda (c) (eq c ?>)) (match-string 0)) depth)))))))
 
+(defun carve--quote-left-item-p ()
+  "Return non-nil on an unindented lazy quote after an item-owned quote."
+  (save-excursion
+    (beginning-of-line)
+    (and (eq (char-after) ?>)
+         (eq (cadr (carve--prior-host-state nil)) 'quoted)
+         (cddr (carve--prior-host-state nil)))))
+
 (defun carve--active-prefix-p ()
   "Return non-nil if the quote markers here belong to containers."
   (and (carve--item-prefix-active-p)
        (or (zerop (carve--quote-depth))
-           (and (or (save-excursion
-                      (and carve--host-cache (zerop (forward-line -1))
-                           (gethash (cons (point) 'opaque) carve--host-cache)))
-                    (not (carve--paragraph-state t))
+           (save-excursion
+             (and carve--host-cache (zerop (forward-line -1))
+                  (gethash (cons (point) 'opaque) carve--host-cache)))
+           (and (not (carve--quote-left-item-p))
+                (or (not (carve--paragraph-state t))
                     (carve--continued-quote-p)
                     (carve--item-quote-continuation-p))
                 (not (carve--nested-quote-lazy-p))))))
@@ -3498,6 +3515,7 @@ to the end of its paragraph."
         (let* ((closer (carve--fence-end (match-beginning 1) (match-string 1)))
                (body (min end (1+ (line-end-position))))
                (body-end (min end (car closer))))
+          (carve--inert-percent (point) (match-beginning 1))
           ;; A quote that ends right below its opener leaves no body.
           (carve--inert-percent body (max body body-end))
           (goto-char body-end)
@@ -3506,6 +3524,7 @@ to the end of its paragraph."
        ;; it opening one more changes nothing about how it reads.
        ((and (looking-at carve--comment-fence-re)
              (save-match-data (carve--active-prefix-p)))
+        (save-match-data (carve--inert-percent (point) (match-beginning 1)))
         (goto-char (min end (cdr (carve--fence-end (match-beginning 1)
                                                    (match-string 1)))))
         (forward-line 1))

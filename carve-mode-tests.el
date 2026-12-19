@@ -3191,3 +3191,22 @@ last part applies nothing (C2-B-254)."
   (should (carve-test--face-includes
            (carve-test--face-at "- ::: note\n  text\n  :::\n\n---yaml\ntitle: example\n---" "title")
            'carve-frontmatter-face)))
+
+(ert-deftest carve-test-fence-label-and-quote-boundaries ()
+  "Label continuations and item boundaries govern apparent prefixes."
+  (dolist (src '("- item\n>\n  ```\n  code\n*visible*"
+                 "# Heading\n2. ```js {.x}\n   code\n   ```\n*visible*"
+                 "> # Heading\n>   - %%%\n>     *visible*"
+                 ":: term\n  - %%%\n    *visible*"
+                 "- item\n\n  > quote\n> %%%\n> *visible*\n*outside*"
+                 "[^ ]: %%%\n  *visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (dolist (src '("> - ```\n>   code\n> > %%%\n> > *hidden*\n> *outside*"
+                 "[^a\\]b]: %%%\n  *hidden*"))
+    (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face)))
+  (should (eq (carve-test--face-at "- %%%\n  hidden\n%% note\n  ```js\n  code\n*outside*"
+                                   "*outside*") 'carve-code-face))
+  (should (equal (carve-test--syntax-at "-{title=\"50%%\"} ```js {.x}\n  code\n*outside*" "%%")
+                 (string-to-syntax "."))))
