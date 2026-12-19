@@ -3261,3 +3261,24 @@ last part applies nothing (C2-B-254)."
                  ":: Term\n: a\n[^n]: %%%\n   *body*\n*after*"))
     (should (carve-test--face-includes
              (carve-test--face-at src "*body*") 'carve-bold-face))))
+
+(ert-deftest carve-test-fence-attachment-and-label-state ()
+  "Attachments retain their item and a new term ends a description."
+  (dolist (src '("# h\n  ::: |\n  ```\n  *verse*\n  :::\n\n*visible*"
+                 ":: first\n: description\n:: second\n  %%%\n  hidden\nstill hidden\n%%%\n*visible*"
+                 ":: term\n: %%%\n  hidden\n+\n*visible*"
+                 "[^n]: %%%\n  hidden\n+\n*visible*"
+                 "- item\n+\n```js\nx\n```\n  %%%\n  hidden\n*visible*"
+                 "- > text\n>\n  %%%\n  hidden\n*visible*"
+                 "- > quote\n[^b]: %%%\n  *visible*\n*after*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (with-temp-buffer
+    (insert "- %%%\n  a\n+\n  body\n\n# hidden\n")
+    (carve-mode)
+    (font-lock-ensure)
+    (goto-char (point-min))
+    (search-forward "  body")
+    (delete-region (- (point) 6) (- (point) 4))
+    (should-not (carve--imenu-create-index))))

@@ -853,10 +853,21 @@ A sigil div takes no attributes (C2-B-122) and `:::{.x}' is text
   "Open column-zero divs as a list of (POS . LENGTHS), last first.
 LENGTHS are the colon runs of the divs open below the line at POS.")
 
+(defun carve--attachment-change-start (beg)
+  "Include a preceding plus whose target may change at BEG."
+  (save-excursion
+    (goto-char beg)
+    (beginning-of-line)
+    (let ((start (point)))
+      (while (and (zerop (forward-line -1))
+                  (looking-at "[ \t]*%%\\(?:[^%]\\|$\\)")))
+      (if (looking-at (rx "+" (* (in " \t")) line-end)) (point) start))))
+
 (defun carve--verbatim-invalidate (beg _end _len)
   "Drop the cached verbatim regions at or after BEG."
   (when carve--verbatim-scanned
-    (setq carve--verbatim-open nil)
+    (setq beg (carve--attachment-change-start beg)
+          carve--verbatim-open nil)
     ;; A region a quote ended implicitly stops at the newline before the
     ;; edited line, and that line decides whether the quote still ends there.
     (while (and carve--verbatim-cache
@@ -1080,8 +1091,7 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
     (save-excursion
       (save-restriction
         (widen)
-        (goto-char beg)
-        (beginning-of-line)
+        (goto-char (carve--attachment-change-start beg))
         (let ((more t) (last carve--last-host-pos))
           (setq carve--last-host-pos (min last (max 0 (1- (point)))))
           (while (and more (<= (point) last))
@@ -1094,7 +1104,7 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
   "Check whether a marker at PAD continues the paragraph in STATE."
   (or (eq (cadr state) 'prose)
       (and (consp (cadr state)) (not (nth 2 state)))
-      (and (eq (cadr state) 'item) (looking-at "\\[\\^"))
+      (and (or (consp (cadr state)) (eq (cadr state) 'item)) (looking-at "\\[\\^"))
       (and (eq (cadr state) 'div-prose) (>= pad (or (nth 2 state) 0)))
       (and (memq (cadr state) '(definition footnote))
            (< pad (or (nth 2 state) 1))
@@ -1146,7 +1156,8 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
          (definition (cond ((looking-at ": ") 'definition)
                            ((looking-at "\\[\\^") 'footnote)))
          (lazy (and (cadr state) (not (eq (cadr state) 'div)) (not (integerp (cadr state)))
-                    (not (and (consp (cadr state))
+                    (not (and (eq (cadr state) 'definition) (looking-at ":: ")))
+                    (not (and (consp (cadr state)) (>= pad (or (nth 2 state) 0))
                               (save-excursion
                                 (when (looking-at carve--quote-prefix-re)
                                   (goto-char (match-end 0))
@@ -1213,7 +1224,12 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
            (pad (progn (skip-chars-forward " \t") (- (current-column) base))))
       (cond
        ((eolp) (cons (car state) (cons nil (cddr state))))
-       ((and (integerp (cadr state)) (> pad (cadr state))) state)
+       ((and (integerp (cadr state)) (> pad (cadr state))
+             (not (eq (carve--line-kind) 'block))) state)
+       ((and (cddr state) (bolp) (carve--fence-attachment-p))
+        (cons nil (cons 'attachment (cddr state))))
+       ((and (eq (cadr state) 'attachment) (looking-at (rx (or "```" "%%%"))))
+        (cons nil (cons nil (cddr state))))
        ((or (carve--line-block-width state pad)
             (and (car state) (eq (cadr state) 'stanza) (eq (carve--line-kind) 'text)))
         (if (and (looking-at (rx (group (+ ":")) (* (in " \t")) line-end))
@@ -1352,6 +1368,19 @@ A comment CLOSER can occur after only some of the markers."
          (and (not (eobp)) (not (looking-at "[ \t]\\|$"))
               (not (carve--region-marker-p))))))
 
+(defun carve--attachment-host-p (opener host)
+  "Check whether HOST at OPENER ends in an item or quote."
+  (or (eq (car (last host)) 'quote)
+      (save-excursion
+        (goto-char opener)
+        (beginning-of-line)
+        (skip-chars-forward " \t")
+        (cond
+         ((looking-at (rx (or ": " "[^"))) nil)
+         ((looking-at carve--fence-item-re) t)
+         (t (not (memq (cadr (carve--prior-host-state nil))
+                       '(definition footnote div div-prose))))))))
+
 (defun carve--scan-fence-end (opener run)
   "Find the bounds of the closer for RUN at OPENER (C2-B-109 to C2-B-111).
 A container end acts as an empty closer on the last owned line."
@@ -1367,7 +1396,8 @@ A container end acts as an empty closer on the last owned line."
         (catch 'end
           (while (not (eobp))
             (let ((start (point)))
-              (when (and host (not width) (carve--fence-attachment-p))
+              (when (and host (not width) (carve--fence-attachment-p)
+                         (carve--attachment-host-p opener host))
                 (setq host nil))
               (when (or (not (carve--enter-host host (and comment bare)))
                         (and boundary (looking-at boundary)))
