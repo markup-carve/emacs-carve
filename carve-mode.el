@@ -286,14 +286,6 @@ and the `(c)' family - every run the renderer replaces with a character
 the author did not type."
   :group 'carve)
 
-(defconst carve--verbatim-fence-re
-  (rx line-start (zero-or-more (in " \t"))
-      (group (>= 3 ?`))
-      (zero-or-more not-newline) line-end)
-  "Match a line that opens a code, raw, or math fence.
-Group 1 is the delimiter run.  The same shape as the matcher in
-`carve--fontify-fenced-blocks\\=', deliberately: the region protected here is
-the region that matcher paints, and two spellings of one rule drift.")
 
 (defconst carve--comment-fence-re
   (rx line-start (zero-or-more (in " \t"))
@@ -333,6 +325,27 @@ the region that matcher paints, and two spellings of one rule drift.")
   (rx (zero-or-more (in " \t"))
       (one-or-more ">" (or " " line-end) (zero-or-more (in " \t"))))
   "One or more block quote markers at the start of a line.")
+
+(defconst carve--verbatim-fence-re
+  (rx line-start (opt (regexp carve--quote-prefix-re)) (zero-or-more (in " \t"))
+      (group (>= 3 ?`))
+      (zero-or-more not-newline) line-end)
+  "Match a line that opens a code, raw, or math fence.
+Group 1 is the delimiter run.  A fence may stand inside a block quote,
+behind its markers.  The same shape as the matcher in
+`carve--fontify-fenced-blocks\\=', deliberately: the region protected here is
+the region that matcher paints, and two spellings of one rule drift.")
+
+(defun carve--quote-depth ()
+  "Return the number of block quote markers that open the line at point."
+  (save-excursion
+    (save-match-data
+      (beginning-of-line)
+      (if (looking-at carve--quote-prefix-re)
+          (let ((n 0))
+            (mapc (lambda (c) (when (eq c ?>) (setq n (1+ n)))) (match-string 0))
+            n)
+        0))))
 
 (defconst carve--marker-line-re
   (rx (zero-or-more (in " \t"))
@@ -658,7 +671,8 @@ VALUE-STOPS is a string of further characters an unquoted value stops at."
 (defconst carve--code-opener-attribute-re
   (pcase-let ((`(,title ,label ,run) carve--opener-attribute-parts))
     (rx-to-string
-     `(seq line-start (zero-or-more (in " \t")) (>= 3 ?`) (opt " ")
+     `(seq line-start (opt (regexp ,carve--quote-prefix-re))
+           (zero-or-more (in " \t")) (>= 3 ?`) (opt " ")
            (or (seq (or (seq (one-or-more (in "a-zA-Z0-9#+./_-"))
                              (opt (one-or-more " ") ,title))
                         ,title)
@@ -933,21 +947,58 @@ sample text.  The column is compared as a column and not as a string of
 whitespace, so a tab-indented opener still meets a space-indented closer that
 lands on the same one.
 
+A fence inside a block quote closes at the same quote depth, and a line
+with fewer quote markers ends the quote and with it the fence.
+
 Returns a cons of the closer\='s bounds."
-  (let ((re (concat "^[ \t]*" (regexp-quote (make-string len char))
+  (let ((depth (save-excursion
+                 ;; FROM is the opener's line end or the next line's start.
+                 (goto-char from)
+                 (when (and (bolp) (not (bobp))) (forward-line -1))
+                 (carve--quote-depth))))
+    (if (zerop depth)
+        (let ((re (concat "^[ \t]*" (regexp-quote (make-string len char))
+                          (string char) "*[ \t]*$")))
+          (save-excursion
+            (goto-char from)
+            (catch 'found
+              (while (re-search-forward re limit t)
+                (let ((beg (match-beginning 0))
+                      (end (match-end 0)))
+                  (when (= column (save-excursion
+                                    (goto-char beg)
+                                    (skip-chars-forward " \t")
+                                    (current-column)))
+                    (throw 'found (cons beg end)))))
+              nil)))
+      (carve--quoted-closing-fence from limit char len column depth))))
+
+(defun carve--quoted-closing-fence (from limit char len column depth)
+  "Find the closer of a fence at quote DEPTH between FROM and LIMIT, or nil.
+CHAR, LEN and COLUMN are as for `carve--closing-fence'.  The quote ends
+at the first line with fewer than DEPTH markers, or at the end of the
+buffer, and ends the fence with it: that returns an empty closer at the
+end of the last quoted line, so callers that step one line past the
+closer still read the line that ended the quote."
+  (let ((re (concat "[ \t]*" (regexp-quote (make-string len char))
                     (string char) "*[ \t]*$")))
     (save-excursion
       (goto-char from)
+      (unless (bolp) (forward-line 1))
       (catch 'found
-        (while (re-search-forward re limit t)
-          (let ((beg (match-beginning 0))
-                (end (match-end 0)))
-            (when (= column (save-excursion
-                              (goto-char beg)
-                              (skip-chars-forward " \t")
-                              (current-column)))
-              (throw 'found (cons beg end)))))
-        nil))))
+        (while (and (< (point) limit) (not (eobp)))
+          (when (< (carve--quote-depth) depth)
+            (throw 'found (cons (1- (point)) (1- (point)))))
+          (when (and (= (carve--quote-depth) depth)
+                     (looking-at carve--quote-prefix-re)
+                     (progn (goto-char (match-end 0))
+                            (looking-at re))
+                     (= column (save-excursion
+                                 (skip-chars-forward " \t")
+                                 (current-column))))
+            (throw 'found (cons (point) (line-end-position))))
+          (forward-line 1))
+        (and (eobp) (cons (point) (point)))))))
 
 (defun carve--search-outside-metadata (re limit)
   "Search for RE before LIMIT, skipping metadata blocks font-lock has painted."
@@ -956,6 +1007,17 @@ Returns a cons of the closer\='s bounds."
                 (eq (get-text-property (match-beginning 1) 'face)
                     'carve-frontmatter-face)))
     found))
+
+(defun carve--paint-quote-markers (beg end)
+  "Give the block quote markers of the lines from BEG to END the quote face."
+  (save-excursion
+    (save-match-data
+      (goto-char beg)
+      (while (< (point) end)
+        (when (looking-at carve--quote-prefix-re)
+          (put-text-property (match-beginning 0) (match-end 0)
+                             'face 'carve-blockquote-face))
+        (forward-line 1)))))
 
 (defun carve--fontify-fenced-blocks (limit)
   "Search for a fenced code, raw, or math block between point and LIMIT.
@@ -1021,6 +1083,10 @@ an indented fence at the top level is the cheaper error."
                      (or format-end opener-beg)
                      (or (car run) opener-beg)             ; attribute run
                      (or (cdr run) opener-beg)))
+              ;; Inside a quote the markers of the body lines stay quote
+              ;; markers; the body's code face keeps them.
+              (carve--paint-quote-markers (min (1+ opener-end) closer-beg)
+                                          closer-beg)
               ;; Past the closer, so the next call does not read the block's
               ;; own body as a stack of openers.  `carve--closing-fence' looks
               ;; without moving, where the search it replaced moved.
@@ -1182,7 +1248,10 @@ to it, so text the language leaves plain keeps the code face.  Always
 returns nil, so font-lock itself applies nothing."
   (when (and carve-fontify-code-blocks-natively
              (match-beginning 2)
-             (< (match-beginning 2) (match-end 2)))
+             (< (match-beginning 2) (match-end 2))
+             ;; A quoted body holds the quote markers, which are no code.
+             (zerop (save-excursion (goto-char (match-beginning 1))
+                                    (carve--quote-depth))))
     (save-match-data
       (let* ((beg (match-beginning 2))
              (end (match-end 2))

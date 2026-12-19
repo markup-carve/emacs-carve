@@ -2757,3 +2757,53 @@ last part applies nothing (C2-B-254)."
     (should (carve-test--face-includes
              (carve-test--face-at "{.x}{:de}\npara\n" search)
              'carve-attribute-face))))
+
+(ert-deftest carve-test-quoted-code-fence ()
+  "A code fence inside a block quote is a fence (markup-carve/emacs-carve#104)."
+  (let ((src "> ```js {.x}\n> ::: note {.y}\n> *b*\n> ```\n\nafter *b*\n"))
+    (should (carve-test--face-includes (carve-test--face-at src "{.x}")
+                                       'carve-attribute-face))
+    (should (carve-test--face-includes (carve-test--face-at src "```js")
+                                       'carve-code-face))
+    (dolist (search '("::: note" "{.y}" "*b*\n>"))
+      (let ((face (carve-test--face-at src search)))
+        (should (carve-test--face-includes face 'carve-code-face))
+        (should-not (carve-test--face-includes face 'carve-attribute-face))
+        (should-not (carve-test--face-includes face 'carve-admonition-face))))
+    (with-temp-buffer
+      (insert src) (carve-mode) (font-lock-ensure)
+      (goto-char (point-min)) (forward-line 1)
+      (should (carve-test--face-includes (get-text-property (point) 'face)
+                                         'carve-blockquote-face))
+      (forward-line 2)
+      (should (carve-test--face-includes (get-text-property (point) 'face)
+                                         'carve-blockquote-face))
+      (should (carve-test--face-includes (get-text-property (+ 2 (point)) 'face)
+                                         'carve-code-face)))
+    ;; Prose after the quote is live again.
+    (with-temp-buffer
+      (insert src) (carve-mode) (font-lock-ensure)
+      (search-backward "*b*")
+      (should (carve-test--face-includes (get-text-property (point) 'face)
+                                         'carve-bold-face)))))
+
+(ert-deftest carve-test-quoted-code-fence-ends-with-its-quote ()
+  "A line with fewer quote markers ends the quote and the fence in it."
+  (let ((src "> ```\n> code\n\n*b*\n> ```\n"))
+    (should-not (carve-test--face-includes (carve-test--face-at src "*b*")
+                                           'carve-code-face)))
+  (let ((src "> ```\n> *x*\n\n*b*\n"))
+    (should (carve-test--face-includes (carve-test--face-at src "*x*")
+                                       'carve-code-face))
+    (should-not (carve-test--face-includes (carve-test--face-at src "*b*")
+                                           'carve-code-face)))
+  (let ((src "> ```\n> *x*"))
+    (should (carve-test--face-includes (carve-test--face-at src "*x*")
+                                       'carve-code-face)))
+  (let ((src "> > ```\n> > *x*\n> > ```\n"))
+    (should (carve-test--face-includes (carve-test--face-at src "*x*")
+                                       'carve-code-face)))
+  ;; The line that ends the quote can open the next fence itself.
+  (let ((src "> ```\n> *x*\n```\n*y*\n```\n"))
+    (should (carve-test--face-includes (carve-test--face-at src "*y*")
+                                       'carve-code-face))))
