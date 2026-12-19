@@ -1751,15 +1751,14 @@ and a `]' must follow on the same line."
 ;;;; Font-lock keywords
 
 (defconst carve--inline-attribute-re
-  (let ((block `(seq "{" (or (seq (in ".#") (in "a-zA-Z_")
-                                  (zero-or-more (in "a-zA-Z0-9_-")))
-                             ,carve--language-item-rx)
-                     (zero-or-more (seq (one-or-more " ") ,carve--attribute-item-rx))
-                     (zero-or-more " ") "}")))
-    (rx-to-string `(group (one-or-more ,block))))
-  "Regexp for a run of glued inline attribute blocks.
-Each block opens with a class, an id or a language, and every part is
-valid (C2-I-034).")
+  (rx-to-string
+   `(group "{" (or (seq (in ".#") (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-")))
+                   ,carve--language-item-rx)
+           (zero-or-more (seq (one-or-more " ") ,carve--attribute-item-rx))
+           (zero-or-more " ") "}"))
+  "Regexp for an inline attribute block with a strict identifier start.
+The first part is a class, an id or a language, and every part is valid
+\(C2-I-034).")
 
 (defun carve--symbol-ends-at-p (pos)
   "Return non-nil when a `:name:' symbol ends right before POS (C2-I-093).
@@ -1773,7 +1772,7 @@ not escaped."
                         (seq (in "a-zA-Z0-9+-") (zero-or-more (in "a-zA-Z0-9_+-"))
                              (in "a-zA-Z0-9_+")))
                 ":")
-            (line-beginning-position))
+            (max (line-beginning-position) (- pos 256)))
            (progn (goto-char (match-beginning 0))
                   (not (memq (get-char-code-property (or (char-before) ?\s)
                                                      'general-category)
@@ -1783,49 +1782,44 @@ not escaped."
                      2))))))
 
 (defun carve--inline-attribute-host-p (beg end)
-  "Return non-nil when the attribute run from BEG to END has a host.
-The run is every block glued together; it attaches as a whole or stays
-text as a whole (C2-I-036)."
-  (let* ((prefix (buffer-substring-no-properties (line-beginning-position) beg))
-         (suffix (buffer-substring-no-properties end (line-end-position)))
-         (bare (replace-regexp-in-string
-                "\\`[ \t]*\\(?:>[ \t]*\\)*" "" prefix))
-         (marker "\\(?:[-*.]\\|[0-9]\\{1,9\\}[.)]\\|[a-zA-Z][.)]\\|[ivxlcdmIVXLCDM]+[.)]\\)"))
-    (and (or (memq (char-before beg) '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?>))
-             ;; A colon only as the end of a `:name:' symbol.
-             (carve--symbol-ends-at-p beg)
-             (and (eq (char-before beg) ?|)
-                  (string-match-p "\\`|" bare)
-                  (string-match-p "\\`[ \t]*\\'" suffix))
-             (string-match-p (concat "\\`" marker "\\'") bare)
-             (and (string-match-p "\\`[ \t]*\\'" suffix)
-                  (or (and (string-match-p ">" prefix)
-                           (string-empty-p bare))
-                      (string-match-p
-                       (concat "\\`" marker "[ \t]+\\'") bare))))
-         (not (and (eq (char-before beg) ?\])
-                   (save-match-data
-                     (save-excursion
-                       (goto-char beg)
-                       (and (re-search-backward "\\[\\^[^]\n]*\\]" (line-beginning-position) t)
-                            (= (match-end 0) beg)))))))))
+  "Return non-nil when the attribute block from BEG to END has a host."
+  (and (or (memq (char-before beg) '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?>))
+           ;; A colon only as the end of a `:name:' symbol.
+           (carve--symbol-ends-at-p beg)
+           ;; The line-position hosts read the whole line, so only here.
+           (let* ((prefix (buffer-substring-no-properties
+                           (line-beginning-position) beg))
+                  (suffix (buffer-substring-no-properties end (line-end-position)))
+                  (bare (replace-regexp-in-string
+                         "\\`[ \t]*\\(?:>[ \t]*\\)*" "" prefix))
+                  (marker "\\(?:[-*.]\\|[0-9]\\{1,9\\}[.)]\\|[a-zA-Z][.)]\\|[ivxlcdmIVXLCDM]+[.)]\\)"))
+             (or (and (eq (char-before beg) ?|)
+                      (string-match-p "\\`|" bare)
+                      (string-match-p "\\`[ \t]*\\'" suffix))
+                 (string-match-p (concat "\\`" marker "\\'") bare)
+                 (and (string-match-p "\\`[ \t]*\\'" suffix)
+                      (or (and (string-match-p ">" prefix)
+                               (string-empty-p bare))
+                          (string-match-p
+                           (concat "\\`" marker "[ \t]+\\'") bare))))))
+       (not (and (eq (char-before beg) ?\])
+                 (save-match-data
+                   (save-excursion
+                     (goto-char beg)
+                     (and (re-search-backward "\\[\\^[^]\n]*\\]" (line-beginning-position) t)
+                          (= (match-end 0) beg))))))))
 
 (defun carve--fontify-inline-attribute (limit)
-  "Find a run of inline attribute blocks glued to an inline element before LIMIT."
-  (let ((rejected-end 0))
-    (catch 'found
-      (while (re-search-forward carve--inline-attribute-re limit t)
-        (let ((beg (match-beginning 1))
-              (end (match-end 1))
-              (data (match-data)))
-          (if (and (not (and (< beg rejected-end) (eq (char-before beg) ?\})))
-                   (carve--inline-attribute-host-p beg end))
-              (progn (set-match-data data) (throw 'found t))
-            ;; A rejected run may hold a real block, as in a value; a later
-            ;; block of the run itself stays rejected.
-            (setq rejected-end (max rejected-end end))
-            (goto-char (1+ beg)))))
-      nil)))
+  "Find an inline attribute block glued to a possible inline element before LIMIT."
+  (catch 'found
+    (while (re-search-forward carve--inline-attribute-re limit t)
+      (let ((beg (match-beginning 1))
+            (data (match-data)))
+        (if (carve--inline-attribute-host-p beg (match-end 1))
+            (progn (set-match-data data) (throw 'found t))
+          ;; A rejected block may hold a real one in a quoted value.
+          (goto-char (1+ beg)))))
+    nil))
 
 ;;;; Description context
 
