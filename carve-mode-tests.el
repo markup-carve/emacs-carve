@@ -2771,3 +2771,19 @@ last part applies nothing (C2-B-254)."
     (should (carve-test--face-includes
              (carve-test--face-at src "{.")
              'carve-attribute-face))))
+
+(ert-deftest carve-test-attribute-runs-beyond-the-first-block ()
+  "Glued runs on an attribute line, nested spans and key-first run starts."
+  (should (carve-test--face-includes
+           (carve-test--face-at "{.x}{:de}\npara\n" "{.x}")
+           'carve-attribute-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at "\\{.x title=\"[text]{.inner}{:de}\"}{:fr}\n" "{:de}")
+           'carve-attribute-face))
+  (should-not (carve-test--face-includes
+               (carve-test--face-at "\\{.x title=\"[text]{.inner}{:de}\"}{:fr}\n" "{:fr}")
+               'carve-attribute-face))
+  (dolist (src '(":::{title=ok}{:toolongtag}\n" "a::{ .x}{:toolongtag}\n"))
+    (should-not (carve-test--face-includes
+                 (carve-test--face-at src "{:too")
+                 'carve-attribute-face))))
