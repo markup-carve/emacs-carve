@@ -2787,6 +2787,46 @@ last part applies nothing (C2-B-254)."
       (should (carve-test--face-includes (get-text-property (point) 'face)
                                          'carve-bold-face)))))
 
+(ert-deftest carve-test-quoted-code-fence-edges ()
+  "Quoted fences close, nest and refuse the way the engine reads them."
+  ;; Prose right behind a quoted closer is prose.
+  (should (carve-test--face-includes
+           (carve-test--face-at "> ```js\n> code\n> ```\n> *b*\n" "*b*")
+           'carve-bold-face))
+  ;; Only the quote's own markers are quote markers; the rest is code.
+  (should (carve-test--face-includes
+           (carve-test--face-at "```\n> prompt\n```\n" "> prompt")
+           'carve-code-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at "> ```\n> > text\n> ```\n" "> text")
+           'carve-code-face))
+  ;; A backtick behind the run makes the line no opener (C2-B-118).
+  (dolist (src '("> ```hello``` *b*\n> *x*\n" "```hello``` *b*\n*x*\n"))
+    (should (carve-test--face-includes (carve-test--face-at src "*x*")
+                                       'carve-bold-face)))
+  ;; The closer is read behind its own prefix, however that is indented.
+  (should-not (carve-test--face-includes
+               (carve-test--face-at "> ```js\n> code\n  > ```\n> *t*\n" "*t*")
+               'carve-code-face))
+  ;; A quote marker on a lazy line is text, and so is the fence behind it.
+  (should-not (carve-test--face-includes
+               (carve-test--face-at "text\n> ```js {.x}\n> body\n> ```\n" "{.x}")
+               'carve-attribute-face)))
+
+(ert-deftest carve-test-quoted-fence-cache-follows-the-quote-end ()
+  "An edit on the line that ended a quote re-reads the fence above it."
+  (with-temp-buffer
+    (insert "> ```\n> x\nabc def ghi\n")
+    (carve-mode)
+    (font-lock-ensure)
+    (goto-char (point-min))
+    (search-forward "abc")
+    (should-not (carve--verbatim-region-at (point)))
+    (beginning-of-line)
+    (insert "> ")
+    (search-forward "def")
+    (should (carve--verbatim-region-at (point)))))
+
 (ert-deftest carve-test-quoted-code-fence-ends-with-its-quote ()
   "A line with fewer quote markers ends the quote and the fence in it."
   (let ((src "> ```\n> code\n\n*b*\n> ```\n"))
