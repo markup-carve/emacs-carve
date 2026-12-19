@@ -389,7 +389,14 @@ During REPLAY a padded task box still leaves an ordinary list item."
       (cond
        ((looking-at "\\[\\^") (and (bolp) (not (looking-at "\\[\\^[ \t]*\\]"))
                                      (not (carve--inside-div-p))))
-       ((looking-at ": ") (carve--description-line-p))
+       ((looking-at ": ")
+        (and (save-excursion
+               (let ((marker (point)))
+                 (beginning-of-line)
+                 (skip-chars-forward " \t")
+                 (while (looking-at "> ") (forward-char 2) (skip-chars-forward " \t"))
+                 (= marker (point))))
+             (carve--description-line-p)))
        ((looking-at (rx "." (* (regexp carve--marker-attribute-re)) (+ " ") ". ")) nil)
        ((looking-at (rx (group (+ (in "a-zA-Z"))) (group (in ".)"))))
         (let* ((word (match-string 1))
@@ -1212,8 +1219,6 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
 (defun carve--replay-content (state base pad)
   "Read content at PAD from BASE with the prior container STATE."
   (let* ((kind (carve--line-kind))
-         (definition (cond ((looking-at ": ") 'definition)
-                           ((looking-at "\\[\\^") 'footnote)))
          (lazy (and (carve--replay-paragraph state) (not (eq (carve--replay-paragraph state) 'div)) (not (eq (carve--replay-paragraph state) 'label))
                     (not (and (eq (carve--replay-paragraph state) 'definition) (looking-at ":: ")))
                     (not (and (eq (carve--replay-paragraph state) 'quote) (>= pad (or (carve--body-column-at state) 0))
@@ -1231,6 +1236,9 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
          (columns (if lazy (carve--replay-bodies state)
                     (seq-drop-while (lambda (body) (> (carve--body-column body) pad)) (carve--replay-bodies state))))
          (active (carve--replay-markers base columns state))
+         (definition (and (not (eq active columns))
+                          (pcase (carve--body-kind (car active))
+                            ('description 'definition) ('footnote 'footnote))))
          (width (and (looking-at (rx (group (>= 3 ?:)) (+ " ") "|"))
                      (length (match-string 1))))
          (depth (carve--paragraph-quote-depth))
@@ -1307,7 +1315,11 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
       (cond
        ((eolp) (carve--with-paragraph state nil))
        ((and (eq (carve--replay-paragraph state) 'label) (> pad (carve--replay-label state))
-             (not (eq (carve--line-kind) 'block))) state)
+             (not (eq (carve--line-kind) 'block))
+             (not (and (carve--replay-bodies state)
+                       (looking-at carve--fence-item-re)
+                       (carve--valid-body-prefix-p t)
+                       (carve--ordered-interruption-p state pad)))) state)
        ((and (or (carve--replay-bodies state) (eq (carve--replay-paragraph state) 'quote)) (bolp) (carve--fence-attachment-p))
         (carve--with-paragraph state 'attachment))
        ((and (eq (carve--replay-paragraph state) 'attachment) (looking-at (rx (or "```" "%%%"))))
@@ -1483,6 +1495,7 @@ A container end acts as an empty closer on the last owned line."
                                                            (if (eq (car (last host)) 'quote)
                                                                host (butlast host))))
                                                     'stanza))))
+             (pending-blank nil)
              (boundary (and width (concat "[ \t]*" (make-string width ?:) ":*[ \t]*$")))
              (bare (concat "[ \t]*" run (substring run 0 1) "*[ \t]*$")))
         (catch 'end
@@ -1492,12 +1505,12 @@ A container end acts as an empty closer on the last owned line."
                          (carve--attachment-host-p opener host))
                 (setq host nil))
               (when (or (not (or (carve--enter-host host (and comment bare))
-                                 (and stanza (or (eq (carve--line-kind) 'text)
+                                 (and stanza (not pending-blank) (or (eq (carve--line-kind) 'text)
                                                  (and (eq (carve--line-kind) 'comment)
                                                       (not (carve--region-marker-p)))))))
                         (and boundary (looking-at boundary)))
                 (throw 'end (cons (1- start) (1- start))))
-              (when (and stanza (looking-at "[ \t]*$")) (setq stanza nil))
+              (when stanza (setq pending-blank (looking-at "[ \t]*$")))
               (when (looking-at bare)
                 (throw 'end (cons (point) (line-end-position)))))
             (forward-line 1))
@@ -2406,9 +2419,12 @@ many markers is read once instead of once per marker.")
   (string-match-p "\\`[ \t]*\\'" s))
 
 (defun carve--cm-ind (s)
-  "The indentation width of S."
-  (string-match "\\`[ \t]*" s)
-  (match-end 0))
+  "Return the indentation of S at four-column tab stops."
+  (let ((index 0) (col 0))
+    (while (and (< index (length s)) (memq (aref s index) '(32 9)))
+      (setq col (+ col (if (= (aref s index) 9) (- 4 (% col 4)) 1))
+            index (1+ index)))
+    col))
 
 (defun carve--cm-depth (s)
   "Return (DEPTH . CONTENT) for line S: its quote markers and what follows."
@@ -2459,7 +2475,10 @@ is reused from the walk cache."
         (cond
          ((and (>= k 0) carve--cm-offsets
                (carve--opaque-start (aref carve--cm-offsets k))
-               (string-match-p "\\`[ \t>]*%%%+[ \t]*\\'" (aref lines k))))
+               (string-match-p "\\`[ \t>]*%%%+[ \t]*\\'" (aref lines k)))
+          (let ((start (carve--opaque-start (aref carve--cm-offsets k))))
+            (while (and (> k 0) (> (aref carve--cm-offsets (1- k)) start))
+              (setq k (1- k)))))
          ((null kc) (setq result nil))
          ;; A blank line above a lazy line ends the term before it.
          ((carve--cm-blank kc)

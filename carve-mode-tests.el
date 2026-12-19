@@ -3416,3 +3416,17 @@ last part applies nothing (C2-B-254)."
     (ert-info (src)
       (should (carve-test--face-includes
                (carve-test--face-at src "*visible*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-description-replay ()
+  "Compare actual term columns and skip the complete opaque payload."
+  (dolist (src '("- # Heading\n    - nested\n      %%%\n      hidden\n  *visible*"
+                 "- item\n  [^n] text\n[^n]: %%%\n  *visible*"
+                 ":: term\n: : %%%\n    *visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (dolist (src '(":: term\n: %%%\n  first\n\n\n\n  second\n%%%\n: %%%\n  *hidden*"
+                 "-   :: A\n\t: %%%\n\t  *hidden*"
+                 "> ::: |\n> stanza\n> %%%\n>\n> payload\n*hidden*\n> %%%\n> :::"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face)))))
