@@ -3304,7 +3304,9 @@ last part applies nothing (C2-B-254)."
   (with-temp-buffer
     (insert "item\n\n  %%%\n  hidden\n*visible*")
     (carve-mode)
+    (rename-buffer (generate-new-buffer-name "carve-jit-test"))
     (let ((noninteractive nil)) (font-lock-mode 1))
+    (should (and font-lock-mode jit-lock-mode))
     (font-lock-ensure)
     (goto-char (point-min))
     (insert "- ")
@@ -3328,3 +3330,32 @@ last part applies nothing (C2-B-254)."
                  "*[AB]: term\n  - %%%\n    *visible*\n\nAB"))
     (should (carve-test--face-includes
              (carve-test--face-at src "*visible*") 'carve-bold-face))))
+
+(ert-deftest carve-test-jit-activates-fence-after-line-block-edit ()
+  "Removing the line block sigil makes its backtick line a fence."
+  (with-temp-buffer
+    (rename-buffer (generate-new-buffer-name "carve-jit-verse"))
+    (insert "::: |\nstanza\n\n  ```\n*body*\n:::\n\n*out*")
+    (carve-mode)
+    (let ((noninteractive nil)) (font-lock-mode 1))
+    (should (and font-lock-mode jit-lock-mode))
+    (font-lock-ensure)
+    (goto-char (point-min))
+    (search-forward "|")
+    (delete-char -1)
+    (font-lock-ensure)
+    (search-forward "*body*")
+    (should (carve-test--face-includes
+             (get-text-property (1- (point)) 'face) 'carve-code-face))))
+
+(ert-deftest carve-test-fence-persistent-body-kind ()
+  "Preserve the container kind across opaque blocks and blank lines."
+  (dolist (src '("```\n:: term\n```\n: %%%\n  *visible*"
+                 "[^n]: note\n\n  %%%\n  hidden\n+\n*visible*"
+                 "- +\n%%%\nhidden\n%%%\n  %%%\n  hidden again\n*visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (dolist (src '("- ::: |\n  stanza\n  %%%\n  first\n  %%%\n  %%%\n*hidden*\n  %%%\n  :::"
+                 "    # Heading\n\t> %%%\n\t> *hidden*"))
+    (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))))
