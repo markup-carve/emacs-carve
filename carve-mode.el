@@ -986,7 +986,11 @@ directly above (C2-B-232, C2-B-233)."
               (carve--record-opaque beg (point))))
            ((looking-at "[ \t]*:::")
             (skip-chars-forward " \t")
-            (unless (carve--fence-host (point)) (carve--scan-div)))
+            (let ((width (carve--owning-line-block (point))))
+              (unless (or (carve--fence-host (point))
+                          (and width (not (looking-at
+                                           (concat (make-string width ?:) ":*[ \t]*$")))))
+                (carve--scan-div))))
            ((or (and (looking-at carve--verbatim-fence-re)
                      (carve--fence-line-opens-p))
                 (and (looking-at carve--comment-fence-re)
@@ -1104,7 +1108,7 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
   "Check whether a marker at PAD continues the paragraph in STATE."
   (or (eq (cadr state) 'prose)
       (and (consp (cadr state)) (not (nth 2 state)))
-      (and (or (consp (cadr state)) (eq (cadr state) 'item)) (looking-at "\\[\\^"))
+      (and (or (consp (cadr state)) (memq (cadr state) '(item attachment))) (looking-at "\\[\\^"))
       (and (eq (cadr state) 'div-prose) (>= pad (or (nth 2 state) 0)))
       (and (memq (cadr state) '(definition footnote))
            (< pad (or (nth 2 state) 1))
@@ -1160,7 +1164,10 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
                     (not (and (consp (cadr state)) (>= pad (or (nth 2 state) 0))
                               (save-excursion
                                 (when (looking-at carve--quote-prefix-re)
-                                  (goto-char (match-end 0))
+                                  (dotimes (_ (cdadr state))
+                                    (when (looking-at "[ \t]*>\\(?: \\|$\\)")
+                                      (goto-char (match-end 0))))
+                                  (skip-chars-forward " \t")
                                   (or (eolp) (eq (carve--line-kind) 'block))))))
                     (or (memq kind '(text opener caption))
                         (and (eq kind 'marker)
@@ -1226,7 +1233,7 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
        ((eolp) (cons (car state) (cons nil (cddr state))))
        ((and (integerp (cadr state)) (> pad (cadr state))
              (not (eq (carve--line-kind) 'block))) state)
-       ((and (cddr state) (bolp) (carve--fence-attachment-p))
+       ((and (or (cddr state) (consp (cadr state))) (bolp) (carve--fence-attachment-p))
         (cons nil (cons 'attachment (cddr state))))
        ((and (eq (cadr state) 'attachment) (looking-at (rx (or "```" "%%%"))))
         (cons nil (cons nil (cddr state))))
@@ -1391,6 +1398,8 @@ A container end acts as an empty closer on the last owned line."
       (let* ((host (carve--fence-host opener))
              (comment (eq (aref run 0) ?%))
              (width (and comment (carve--owning-line-block opener)))
+             (stanza (and width (save-excursion (goto-char opener)
+                                                (eq (cadr (carve--prior-host-state nil)) 'stanza))))
              (boundary (and width (concat "[ \t]*" (make-string width ?:) ":*[ \t]*$")))
              (bare (concat "[ \t]*" run (substring run 0 1) "*[ \t]*$")))
         (catch 'end
@@ -1399,7 +1408,8 @@ A container end acts as an empty closer on the last owned line."
               (when (and host (not width) (carve--fence-attachment-p)
                          (carve--attachment-host-p opener host))
                 (setq host nil))
-              (when (or (not (carve--enter-host host (and comment bare)))
+              (when (or (not (or (carve--enter-host host (and comment bare))
+                                 (and stanza (eq (carve--line-kind) 'text))))
                         (and boundary (looking-at boundary)))
                 (throw 'end (cons (1- start) (1- start))))
               (when (looking-at bare)
@@ -3467,6 +3477,13 @@ can reach."
          (progn (goto-char (match-end 0))
                 (memq (carve--line-kind) '(text marker))))))
 
+(defun carve--extend-quote-host (host pad)
+  "Extend HOST with the next quote after PAD columns of indentation."
+  (let ((item (and (> pad 0)
+                   (seq-find (lambda (n) (<= n pad))
+                             (cddr (carve--prior-host-state host))))))
+    (append host (if item (list item 'quote) '(quote)))))
+
 (defun carve--owning-line-block (pos)
   "Return the width of the line block enclosing POS, if present."
   (save-excursion
@@ -3478,9 +3495,9 @@ can reach."
                (setq width (carve--line-block-width (carve--prior-host-state host)
                                                     (- (current-column) base)))
                (and (not width) (looking-at "> ")))
+        (setq host (carve--extend-quote-host host (- (current-column) base)))
         (forward-char 2)
-        (setq base (current-column)
-              host (carve--fence-host (point))))
+        (setq base (current-column)))
       width)))
 
 (defun carve--ordered-interruption-p (state pad)
@@ -3506,7 +3523,7 @@ can reach."
                              (and (integerp (cadr state)) (> pad (cadr state)))))
                 (throw 'invalid nil)))
             (if (eq (char-after) ?>)
-                (progn (setq host (carve--fence-host end))
+                (progn (setq host (carve--extend-quote-host host (- (current-column) base)))
                        (setq base (save-excursion (goto-char end) (current-column))))
               (when (or (not (carve--valid-body-prefix-p))
                         (and (not item)
@@ -3552,7 +3569,8 @@ can reach."
       (and (<= depth (cdr paragraph))
            (>= (current-indentation) (or (nth 2 state) 0))))
      ((integerp paragraph) (<= (current-indentation) paragraph))
-     ((memq paragraph '(definition footnote)) nil)
+     ((memq paragraph '(definition footnote prose)) nil)
+     ((eq paragraph 'attachment) t)
      ((save-excursion
         (and carve--host-cache (zerop (forward-line -1))
              (gethash (cons (point) 'opaque) carve--host-cache))))

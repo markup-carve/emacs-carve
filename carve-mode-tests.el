@@ -3282,3 +3282,19 @@ last part applies nothing (C2-B-254)."
     (search-forward "  body")
     (delete-region (- (point) 6) (- (point) 4))
     (should-not (carve--imenu-create-index))))
+
+(ert-deftest carve-test-fence-quote-depth-and-verse ()
+  "A quote marker beyond the active depth belongs to lazy prose."
+  (dolist (src '("> quote\n> >\n- %%%\n  *visible*\n*out*"
+                 "> quote\n>\nprose\n> %%%\n> *visible*\n*out*"
+                 "- item\n+\n[^n]: %%%\n  *visible*\n*out*"
+                 "> quote\n+\n> > ```js {.x}\n> > *body*\n*visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (let ((src "- ::: |\n  stanza\n  %%%\n  *body*\n*hidden*\n  %%%\n  :::\n*out*"))
+    (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+    (should (carve-test--face-includes (carve-test--face-at src "*out*") 'carve-bold-face)))
+  (should (carve-test--face-includes
+           (carve-test--face-at "::: |\n  ::: note\n:::\n\n---yaml\n*body*\n---\n" "*body*")
+           'carve-frontmatter-face)))
