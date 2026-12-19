@@ -492,7 +492,7 @@ markers only is lazy when its own markers are."
               (setq result
                     (cond
                      ((memq (carve--line-kind) '(text marker)) t)
-                     ((looking-at "[ \t]*:: ") nil)
+                     ((looking-at "[ \t]*:: ") (carve--in-paragraph-p))
                      ((eq (carve--line-kind) 'block) nil)
                      (t (carve--paragraph-state))))
               (setq depth 0))))))
@@ -972,7 +972,9 @@ directly above (C2-B-232, C2-B-233)."
                 (setq carve--verbatim-open beg)
                 (goto-char (point-max)))
               (carve--record-opaque beg (point))))
-           ((looking-at ":::") (carve--scan-div))
+           ((looking-at "[ \t]*:::")
+            (skip-chars-forward " \t")
+            (carve--scan-div))
            ((or (and (looking-at carve--verbatim-fence-re)
                      (carve--fence-line-opens-p))
                 (and (looking-at carve--comment-fence-re)
@@ -1087,15 +1089,16 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
             (remhash (point) carve--host-lines)
             (setq more (and (not (eobp)) (zerop (forward-line 1))))))))))
 
-(defun carve--lazy-body-marker-p (state)
-  "Return non-nil when STATE keeps a body marker in the paragraph."
+(defun carve--lazy-body-marker-p (state pad)
+  "Check whether a marker at PAD continues the paragraph in STATE."
   (or (eq (cadr state) 'prose)
       (and (eq (cadr state) 'definition)
+           (< pad (or (nth 2 state) 1))
            (not (looking-at (rx (or ": " "[^")))))))
 
 (defun carve--replay-markers (base columns state)
   "Read body markers relative to BASE, extending COLUMNS under STATE."
-  (when (and (not (carve--lazy-body-marker-p state))
+  (when (and (not (carve--lazy-body-marker-p state (- (current-column) base)))
              (carve--ordered-interruption-p state (- (current-column) base)))
     (while (and (looking-at carve--fence-item-re)
                 (carve--valid-body-prefix-p t)
@@ -1110,21 +1113,32 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
   "Return the line block width in STATE if PAD still belongs to it."
   (and (>= pad (or (nth 2 state) 0)) (car state)))
 
+(defun carve--paragraph-content-p ()
+  "Return non-nil for prose after optional quote markers."
+  (save-excursion
+    (while (looking-at "> ")
+      (forward-char 2)
+      (skip-chars-forward " \t"))
+    (and (not (eolp))
+         (not (looking-at carve--metadata-closer-re))
+         (eq (carve--line-kind) 'text))))
+
 (defun carve--replay-content (state base pad)
   "Read content at PAD from BASE with the prior container STATE."
   (let* ((kind (carve--line-kind))
          (definition (looking-at (rx (or ": " "[^"))))
          (lazy (and (cadr state)
                     (or (memq kind '(text opener caption))
-                        (and (eq kind 'marker) (memq (cadr state) '(prose definition))))))
+                        (and (eq kind 'marker)
+                             (or (carve--lazy-body-marker-p state pad)
+                                 (not (carve--ordered-interruption-p state pad)))))))
          (columns (if lazy (cddr state)
                     (seq-drop-while (lambda (n) (> n pad)) (cddr state))))
          (active (carve--replay-markers base columns state))
          (width (and (looking-at (rx (group (>= 3 ?:)) (+ " ") "|"))
                      (length (match-string 1))))
          (paragraph (and (not width)
-                         (or lazy (not (looking-at (rx (or "```" "%%%" "> " ":: " "---")))))
-                         (or lazy (eq (carve--line-kind) 'text))
+                         (or lazy (carve--paragraph-content-p))
                          (cond ((null active) 'prose)
                                ((or definition (and lazy (eq (cadr state) 'definition)))
                                 'definition)
@@ -3376,7 +3390,8 @@ can reach."
                        (setq base (save-excursion (goto-char end) (current-column))))
               (when (or (not (carve--valid-body-prefix-p))
                         (and (not item)
-                             (or (carve--lazy-body-marker-p (carve--prior-host-state host))
+                             (or (carve--lazy-body-marker-p (carve--prior-host-state host)
+                                                            (- (current-column) base))
                                  (not (carve--ordered-interruption-p
                                        (carve--prior-host-state host)
                                        (- (current-column) base))))))

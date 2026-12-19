@@ -3156,3 +3156,20 @@ last part applies nothing (C2-B-254)."
     (ert-info (src)
       (should (carve-test--face-includes
                (carve-test--face-at src "*body*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-interruption-replay ()
+  "Only block openers interrupt lazy prose during host reconstruction."
+  (dolist (src '("> quote\n- %%%\n  *in*\n*out*"
+                 "```foo```\n- %%%\n  *in*\n*out*"
+                 "--- not metadata\n- %%%\n  *in*\n*out*"
+                 "> prose\n> :: term\n> > %%%\n> > *in*\n> *out*"
+                 "- item\n  2. next\n  3. %%%\n    *in*\n*out*"
+                 "  ::: note\n[^a]: %%%\n  *in*\n:::\n*out*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*in*") 'carve-bold-face))))
+  (dolist (prefix '(":: term\n: first" "[^n]: first"))
+    (let ((src (concat prefix "\n  - text\n    %%%\n    *in*\n  *out*")))
+      (should (eq (carve-test--face-at src "*in*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*out*") 'carve-bold-face)))))
