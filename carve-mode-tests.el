@@ -3173,3 +3173,21 @@ last part applies nothing (C2-B-254)."
       (should (eq (carve-test--face-at src "*in*") 'font-lock-comment-face))
       (should (carve-test--face-includes
                (carve-test--face-at src "*out*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-after-opaque-or-quoted-block ()
+  "A completed block ends the paragraph used to classify a later marker."
+  (dolist (prefix '("---yaml\na: 1\n---\n" "> quote\n>\n"
+                    "> quote\n> ```\n> code\n> ```\n"))
+    (let ((src (concat prefix "- %%%\n  *hidden*\n  %%%\n\n*visible*")))
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (dolist (src '("> - first\n- %%%\n  *visible*\n"
+                 "# Heading\n  - %%%\n    *visible*\n*outside*"
+                 "- [x] \n  %%%\n  *hidden*\n*visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (should (carve-test--face-includes
+           (carve-test--face-at "- ::: note\n  text\n  :::\n\n---yaml\ntitle: example\n---" "title")
+           'carve-frontmatter-face)))
