@@ -321,7 +321,11 @@ the author did not type."
   "One or more block quote markers at the start of a line.")
 
 (defconst carve--fence-item-re
-  (rx (regexp carve--list-marker-re) " "
+  (rx (or (seq (or (in "-*") "." (seq (+ digit) (in ".)"))
+                   (seq (or (in "a-zA-Z") (>= 2 (in "ivxlcdmIVXLCDM"))) ")"))
+               (* "{" (* (not (in "}\n"))) "}") " ")
+          (seq (or (in "a-zA-Z") (>= 2 (in "ivxlcdmIVXLCDM"))) "."
+               (* "{" (* (not (in "}\n"))) "}") "  "))
       (opt "[" (in ?\s ?x ?X ?_ ?/ ?! ?- ?> ??) "]" " "))
   "A candidate item prefix including an optional task marker.")
 
@@ -563,7 +567,7 @@ line asks whether it is a lazy line of the text above."
                      (if prefix
                          (and (looking-at prefix)
                               (progn (goto-char (match-end 0))
-                                     (not (looking-at carve--blank-line-re))))
+                                     (not (eolp))))
                        (not (looking-at carve--blank-line-re)))))
            (steps 0)
            state)
@@ -1042,31 +1046,35 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
 
 (defun carve--line-block-width (state pad)
   "Return the line block width in STATE if PAD still belongs to it."
-  (and (>= pad (or (cadr state) 0)) (car state)))
+  (and (>= pad (or (nth 2 state) 0)) (car state)))
+
+(defun carve--replay-content (state base pad)
+  "Read content at PAD from BASE with the prior container STATE."
+  (let* ((lazy (and (cadr state) (eq (carve--line-kind) 'text)))
+         (columns (if lazy (cddr state)
+                    (seq-drop-while (lambda (n) (> n pad)) (cddr state))))
+         (active (carve--replay-markers base columns))
+         (width (and (looking-at (rx (group (>= 3 ?:)) (+ " ") "|"
+                                     (or (in " \t") line-end)))
+                     (length (match-string 1))))
+         (paragraph (and active (not width)
+                         (not (looking-at (rx (or "```" "%%%" "> "))))
+                         (eq (carve--line-kind) 'text))))
+    (cons width (cons paragraph active))))
 
 (defun carve--next-host-state (host state)
-  "Read one line under HOST given prior STATE (line block width and columns)."
+  "Read a line under HOST given STATE (line block, paragraph, columns)."
   (when (carve--enter-host host)
     (let* ((base (current-column))
            (pad (progn (skip-chars-forward " \t") (- (current-column) base))))
       (cond
-       ((eolp) state)
+       ((eolp) (cons (car state) (cons nil (cddr state))))
        ((carve--line-block-width state pad)
         (if (and (looking-at (rx (group (+ ":")) (* (in " \t")) line-end))
                  (>= (length (match-string 1)) (car state)))
             (cons nil (cdr state)) state))
-       (t
-        (let* ((columns (if (and (cdr state) (< pad (cadr state))
-                                 (or (looking-at "%%\\(?:[^%]\\|$\\)")
-                                     (and (eq (carve--line-kind) 'text)
-                                          (eq (carve--paragraph-state) 'list))))
-                            (cdr state)
-                          (seq-drop-while (lambda (n) (> n pad)) (cdr state))))
-               (active (carve--replay-markers base columns))
-               (width (and (looking-at (rx (group (>= 3 ?:)) (+ " ") "|"
-                                           (* (in " \t")) line-end))
-                           (length (match-string 1)))))
-          (cons width active)))))))
+       ((looking-at "%%\\(?:[^%]\\|$\\)") state)
+       (t (carve--replay-content state base pad))))))
 
 (defun carve--prior-host-state (host)
   "Return the state before this line under HOST, reusing earlier lines."
@@ -1100,7 +1108,7 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
         (let* ((pad (- (current-column) base))
                (item (and (> pad 0)
                           (seq-find (lambda (n) (<= n pad))
-                                    (cdr (carve--prior-host-state (reverse host)))))))
+                                    (cddr (carve--prior-host-state (reverse host)))))))
           (when item (push item host))
           (cond
            ((looking-at "> ")
@@ -3258,30 +3266,48 @@ can reach."
   (save-excursion
     (beginning-of-line)
     (catch 'invalid
-      (let (item (tab-width 4))
-        (skip-chars-forward " \t")
-        (when (and (looking-at (rx (or "> " (regexp carve--fence-item-re) "```")))
-                   (or (carve--line-block-width (carve--prior-host-state nil) (current-column))
-                       (carve--owning-line-block (point))))
-          (throw 'invalid nil))
+      (let (item host (base 0) (tab-width 4))
         (while (progn (skip-chars-forward " \t")
                       (looking-at (rx (or "> " (regexp carve--fence-item-re)))))
           (let ((end (match-end 0)))
-            (unless (eq (char-after) ?>)
+            (when (carve--line-block-width (carve--prior-host-state (reverse host))
+                                           (- (current-column) base))
+              (throw 'invalid nil))
+            (if (eq (char-after) ?>)
+                (progn (push 'quote host)
+                       (setq base (save-excursion (goto-char end) (current-column))))
               (when (or (not (looking-at carve--marker-line-re))
                         (looking-at "\\. \\. ")
                         (and (not item) (carve--in-paragraph-p)))
                 (throw 'invalid nil))
               (setq item t))
-            (goto-char end))))
+            (goto-char end)))
+        (when (and (looking-at "```") (carve--owning-line-block (point)))
+          (throw 'invalid nil)))
       t)))
+
+(defun carve--item-quote-continuation-p ()
+  "Return non-nil for a continuing quote opened on an item marker line."
+  (save-excursion
+    (beginning-of-line)
+    (skip-chars-forward " \t")
+    (let ((pad (current-column)) (depth (carve--quote-depth)))
+      (when (and (> pad 0) (zerop (forward-line -1)))
+        (skip-chars-forward " \t")
+        (when (and (< (current-column) pad)
+                   (not (carve--in-paragraph-p))
+                   (looking-at carve--fence-item-re))
+          (goto-char (match-end 0))
+          (and (looking-at carve--quote-prefix-re)
+               (>= (seq-count (lambda (c) (eq c ?>)) (match-string 0)) depth)))))))
 
 (defun carve--active-prefix-p ()
   "Return non-nil if the quote markers here belong to containers."
   (and (carve--item-prefix-active-p)
        (or (zerop (carve--quote-depth))
            (and (or (not (carve--paragraph-state t))
-                    (carve--continued-quote-p))
+                    (carve--continued-quote-p)
+                    (carve--item-quote-continuation-p))
                 (not (carve--nested-quote-lazy-p))))))
 
 (defun carve--search-div (regexp limit)

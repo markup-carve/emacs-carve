@@ -3065,3 +3065,23 @@ last part applies nothing (C2-B-254)."
   (should (carve-test--face-includes
            (carve-test--face-at "::: |\n  ```\n*body*\n:::\n\n*out*" "*body*")
            'carve-bold-face)))
+
+(ert-deftest carve-test-fence-continuation-context ()
+  "Host markers and lazy continuations survive paragraph boundaries."
+  (dolist (src '("- item\n\n  text\nlazy\n  %%%\n  *hidden*\n*visible*"
+                 "::: | {.x}\n%%%\n*hidden*\n:::\n*visible*"
+                 "> ::: |\n> %%%\n> *hidden*\n> :::\n> *visible*"
+                 "- > one\n  > %%%\n  > *hidden*\n*visible*"
+                 "A.  [x] %%%\n   *hidden*\n*visible*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (should (carve-test--face-includes
+           (carve-test--face-at "> first\n> \n>   # Heading" "Heading")
+           'carve-heading-face))
+  (with-temp-buffer
+    (insert (apply #'concat (make-list 100 "i) ")) "foo")
+    (goto-char (point-min))
+    (should-not (looking-at carve--comment-fence-re))
+    (should-not (looking-at carve--verbatim-fence-re))))
