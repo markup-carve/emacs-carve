@@ -1751,8 +1751,14 @@ and a `]' must follow on the same line."
 ;;;; Font-lock keywords
 
 (defconst carve--inline-attribute-re
-  (rx-to-string `(group ,carve--attribute-block-rx))
-  "Regexp for a valid inline attribute block (C2-I-028 to C2-I-034).")
+  (rx-to-string
+   `(group "{" (or (seq (in ".#") (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-")))
+                   ,carve--language-item-rx)
+           (zero-or-more (seq (one-or-more " ") ,carve--attribute-item-rx))
+           (zero-or-more " ") "}"))
+  "Regexp for an inline attribute block with a strict identifier start.
+The first part is a class, an id or a language, and every part is valid
+\(C2-I-034).")
 
 (defun carve--symbol-ends-at-p (pos)
   "Return non-nil when a `:name:' symbol ends right before POS (C2-I-093).
@@ -1775,18 +1781,6 @@ not escaped."
                                        (point)))
                      2))))))
 
-(defun carve--autolink-ends-at-p (pos)
-  "Return non-nil when a URL or email autolink ends right before POS."
-  (and (eq (char-before pos) ?>)
-       (save-excursion
-         (save-match-data
-           (goto-char pos)
-           (let (found)
-             (while (and (not found)
-                         (search-backward "<" (line-beginning-position) t))
-               (setq found (eq (carve--autolink-end (point) pos) pos)))
-             found)))))
-
 (defun carve--fontify-inline-attribute (limit)
   "Find an inline attribute block glued to a possible inline element before LIMIT."
   (catch 'found
@@ -1798,16 +1792,7 @@ not escaped."
              (bare (replace-regexp-in-string
                     "\\`[ \t]*\\(?:>[ \t]*\\)*" "" prefix))
              (marker "\\(?:[-*.]\\|[0-9]\\{1,9\\}[.)]\\|[a-zA-Z][.)]\\|[ivxlcdmIVXLCDM]+[.)]\\)"))
-        (when (and (or (memq (char-before beg)
-                             ;; A block that opens with a key needs a closer
-                             ;; that is surely a host: `x_{i}' and `x={v}'
-                             ;; are prose.
-                             (if (string-match-p
-                                  "\\`{ *[.#:]"
-                                  (buffer-substring-no-properties beg end))
-                                 '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?>)
-                               '(?\] ?\) ?* ?/ ?~ ?` ?\})))
-                       (carve--autolink-ends-at-p beg)
+        (when (and (or (memq (char-before beg) '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?>))
                        ;; A colon only as the end of a `:name:' symbol.
                        (carve--symbol-ends-at-p beg)
                        (and (eq (char-before beg) ?|)
