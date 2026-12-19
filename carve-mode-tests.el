@@ -2743,3 +2743,14 @@ last part applies nothing (C2-B-254)."
     (should (carve-test--face-includes
              (carve-test--face-at src "{.x}")
              'carve-attribute-face))))
+
+(ert-deftest carve-test-inline-attribute-key-first ()
+  "A block that opens with a key attaches to a sure host only."
+  (dolist (src '("a [x]{k=v} t\n" "a *b*{a} t\n" "a [x]{disabled} t\n"))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "{")
+             'carve-attribute-face)))
+  (dolist (src '("x_{i} t\n" "x={value} t\n" "a {a} t\n"))
+    (should-not (carve-test--face-includes
+                 (carve-test--face-at src "{")
+                 'carve-attribute-face))))

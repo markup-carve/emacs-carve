@@ -1786,7 +1786,13 @@ not escaped."
              (bare (replace-regexp-in-string
                     "\\`[ \t]*\\(?:>[ \t]*\\)*" "" prefix))
              (marker "\\(?:[-*.]\\|[0-9]\\{1,9\\}[.)]\\|[a-zA-Z][.)]\\|[ivxlcdmIVXLCDM]+[.)]\\)"))
-        (when (and (or (memq (char-before beg) '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?>))
+        (when (and (or (memq (char-before beg)
+                             ;; A block that opens with a key needs a closer
+                             ;; that is surely a host: `x_{i}' and `x={v}'
+                             ;; are prose.
+                             (if (memq (char-after (1+ beg)) '(?. ?# ?:))
+                                 '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?>)
+                               '(?\] ?\) ?* ?/ ?~ ?` ?\})))
                        ;; A colon only as the end of a `:name:' symbol.
                        (carve--symbol-ends-at-p beg)
                        (and (eq (char-before beg) ?|)
