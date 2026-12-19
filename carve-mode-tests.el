@@ -3031,3 +3031,37 @@ last part applies nothing (C2-B-254)."
                  "    - %%%\n\t*out*\n*end*"))
     (should (carve-test--face-includes
              (carve-test--face-at src "*out*") 'carve-bold-face))))
+
+(ert-deftest carve-test-nested-fence-host-boundaries ()
+  "A closer cannot start an inline span or a second opaque block."
+  (dolist (src '("- > ```\n  > *body*\n  > ```\n*visible*"
+                 "::: |\n  ```\n*body*\n:::\n\n*visible*"
+                 "- - item\n\n    %%%\n    *body*\n  *visible*\n*out*"
+                 "- - %%%\n\t*body*\n\t%%%\n  *visible*\n*out*"
+                 "> first\n>   - %%%\n>     *visible*\n> *out*"
+                 "- ::: |\n  %%%\n  *hidden*\n  :::\n  *visible*\n*out*"
+                 "[^n]:\n\n  ```\n*body*\n  ```\n\n*visible*"
+                 "-{.x}{.y} %%%\n  *hidden*\n  %%%\n\n*visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-host-replay-after-partial-fontification ()
+  "Literal line-block examples cannot affect later comments."
+  (dolist (src '("```\n::: |\n```\n\n- %%%\n  *hidden*\n*out*"
+                 "---\ntitle: |\n  ::: |\n---\n\n- %%%\n  *hidden*\n*out*"
+                 "- item\n  ::: |\n  stanza\n\n- %%%\n  *hidden*\n  %%%\n\n*out*"))
+    (with-temp-buffer
+      (insert src)
+      (carve-mode)
+      (font-lock-fontify-region 1 15)
+      (font-lock-ensure)
+      (goto-char (point-min))
+      (search-forward "*hidden*")
+      (should (eq (get-text-property (1- (point)) 'face) 'font-lock-comment-face)))))
+
+(ert-deftest carve-test-line-block-backticks-stay-on-their-line ()
+  "A line of verse cannot start a code fence."
+  (should (carve-test--face-includes
+           (carve-test--face-at "::: |\n  ```\n*body*\n:::\n\n*out*" "*body*")
+           'carve-bold-face)))

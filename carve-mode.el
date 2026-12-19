@@ -312,7 +312,7 @@ the author did not type."
                    (in "a-zA-Z"))
                (in ".)"))
           ".")
-      (opt "{" (zero-or-more (not (in "}\n"))) "}"))
+      (* "{" (zero-or-more (not (in "}\n"))) "}"))
   "A list marker, with an optional glued attribute block (`-{.c} item').")
 
 (defconst carve--quote-prefix-re
@@ -421,12 +421,12 @@ markers only is lazy when its own markers are."
                    (seq (one-or-more digit) (in ".)"))
                    (seq (or (one-or-more (in "ivxlcdmIVXLCDM")) (in "a-zA-Z")) ")")
                    ".")
-               (opt "{" (zero-or-more (not (in "}\n"))) "}")
+               (* "{" (zero-or-more (not (in "}\n"))) "}")
                (one-or-more " "))
           ;; Initials are not markers (carve#4811): a letter or roman marker
           ;; with a dot needs two spaces, so `J. R. R. Tolkien' is prose.
           (seq (or (one-or-more (in "ivxlcdmIVXLCDM")) (in "a-zA-Z")) "."
-               (opt "{" (zero-or-more (not (in "}\n"))) "}")
+               (* "{" (zero-or-more (not (in "}\n"))) "}")
                "  " (zero-or-more " ")))
       (not (in " \t\n")))
   "A line opening with a list marker and content.")
@@ -553,7 +553,9 @@ line asks whether it is a lazy line of the text above."
     (beginning-of-line)
     (let* ((prefix (and (not outside)
                         (looking-at carve--quote-prefix-re)
-                        (regexp-quote (match-string 0))))
+                        (rx-to-string
+                         `(seq (= ,(carve--quote-depth) (* (in " \t")) "> ")
+                               (* (in " \t"))))))
            (here (line-beginning-position))
            (inside (lambda ()
                      ;; The line's content starts after PREFIX; nil when the
@@ -922,7 +924,8 @@ directly above (C2-B-232, C2-B-233)."
                   (push (cons beg (point)) carve--verbatim-cache)
                 (push (cons beg (point-max)) carve--verbatim-cache)
                 (setq carve--verbatim-open beg)
-                (goto-char (point-max)))))
+                (goto-char (point-max)))
+              (carve--record-opaque beg (point))))
            ((looking-at ":::") (carve--scan-div))
            ((or (and (looking-at carve--verbatim-fence-re)
                      (carve--fence-line-opens-p))
@@ -1020,33 +1023,50 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
   (or (and (looking-at carve--marker-line-re)
            (not (carve--in-paragraph-p)))
       (and (looking-at ": ") (carve--description-line-p))
-      (and (looking-at (rx "[^" (+ (not (in "]\n"))) "]:" (or " " line-end)))
+      (and (looking-at (rx "[^" (+ (not (in "]\n"))) "]:" (+ " ") (not (in " \t\n"))))
            (not (carve--in-paragraph-p)))))
+
+(defun carve--replay-markers (base columns)
+  "Read all body markers relative to BASE, extending COLUMNS."
+  (when (carve--body-marker-p)
+    (push (1+ (- (current-column) base)) columns)
+    (when (looking-at carve--fence-item-re)
+      (goto-char (match-end 0))
+      (skip-chars-forward " \t")
+      (while (and (looking-at carve--marker-line-re)
+                  (looking-at carve--fence-item-re))
+        (push (1+ (- (current-column) base)) columns)
+        (goto-char (match-end 0))
+        (skip-chars-forward " \t"))))
+  columns)
+
+(defun carve--line-block-width (state pad)
+  "Return the line block width in STATE if PAD still belongs to it."
+  (and (>= pad (or (cadr state) 0)) (car state)))
 
 (defun carve--next-host-state (host state)
   "Read one line under HOST given prior STATE (line block width and columns)."
   (when (carve--enter-host host)
-    (let ((base (current-column)))
-      (skip-chars-forward " \t")
+    (let* ((base (current-column))
+           (pad (progn (skip-chars-forward " \t") (- (current-column) base))))
       (cond
        ((eolp) state)
-       ((car state)
-        (if (looking-at (rx (group (+ ":")) (* (in " \t")) line-end))
-            (if (>= (length (match-string 1)) (car state))
-                (cons nil (cdr state)) state)
-          state))
+       ((carve--line-block-width state pad)
+        (if (and (looking-at (rx (group (+ ":")) (* (in " \t")) line-end))
+                 (>= (length (match-string 1)) (car state)))
+            (cons nil (cdr state)) state))
        (t
-        (let* ((pad (- (current-column) base))
-               (columns (if (and (cdr state) (< pad (cadr state))
+        (let* ((columns (if (and (cdr state) (< pad (cadr state))
                                  (or (looking-at "%%\\(?:[^%]\\|$\\)")
                                      (and (eq (carve--line-kind) 'text)
                                           (eq (carve--paragraph-state) 'list))))
                             (cdr state)
                           (seq-drop-while (lambda (n) (> n pad)) (cdr state))))
-               (width (and (looking-at (rx (group (>= 3 ?:)) (+ " ") "|" (* (in " \t")) line-end))
+               (active (carve--replay-markers base columns))
+               (width (and (looking-at (rx (group (>= 3 ?:)) (+ " ") "|"
+                                           (* (in " \t")) line-end))
                            (length (match-string 1)))))
-          (when (carve--body-marker-p) (push (1+ pad) columns))
-          (cons width columns)))))))
+          (cons width active)))))))
 
 (defun carve--prior-host-state (host)
   "Return the state before this line under HOST, reusing earlier lines."
@@ -1054,6 +1074,7 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
     (setq carve--host-cache (make-hash-table :test 'equal)))
   (save-excursion
     (beginning-of-line)
+    (carve--verbatim-scan (point))
     (let (lines state)
       (while (and (not (setq state (gethash (cons (point) host) carve--host-cache)))
                   (zerop (forward-line -1)))
@@ -1087,7 +1108,10 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
             (setq base (current-column))
             (push 'quote host))
            ((looking-at carve--fence-item-re)
-            (push (- (1+ pad) (or item 0)) host)
+            (let ((width (- (1+ pad) (or item 0))))
+              (if (integerp (car host))
+                  (setcar host (+ width (car host)))
+                (push width host)))
             (setq base (1+ (current-column)))
             (goto-char (match-end 0)))
            (t (goto-char opener)))))
@@ -1116,18 +1140,22 @@ A comment CLOSER can occur after only some of the markers."
             (throw 'outside nil)))))
     t))
 
+(defun carve--record-opaque (beg end)
+  "Skip the payload between BEG and END when replaying host markers."
+  (save-excursion
+    (goto-char beg)
+    (let ((start (line-beginning-position)))
+      (goto-char end)
+      (when (> (line-beginning-position) start)
+        (unless carve--host-cache
+          (setq carve--host-cache (make-hash-table :test 'equal)))
+        (puthash (cons (line-beginning-position) 'opaque) start carve--host-cache)))))
+
 (defun carve--fence-end (opener run)
   "Find the end of RUN at OPENER and remember which lines are opaque."
   (let* ((tab-width 4)
          (end (carve--scan-fence-end opener run)))
-    (save-excursion
-      (goto-char opener)
-      (let ((start (line-beginning-position)))
-        (goto-char (cdr end))
-        (when (> (line-beginning-position) start)
-          (unless carve--host-cache
-            (setq carve--host-cache (make-hash-table :test 'equal)))
-          (puthash (cons (line-beginning-position) 'opaque) start carve--host-cache))))
+    (carve--record-opaque opener (cdr end))
     end))
 
 (defun carve--scan-fence-end (opener run)
@@ -1139,9 +1167,7 @@ A container end acts as an empty closer on the last owned line."
       (forward-line 1)
       (let* ((host (carve--fence-host opener))
              (comment (eq (aref run 0) ?%))
-             (width (and comment (save-excursion
-                                   (goto-char opener)
-                                   (car (carve--prior-host-state host)))))
+             (width (and comment (carve--owning-line-block opener)))
              (boundary (and width (concat "[ \t]*" (make-string width ?:) ":*[ \t]*$")))
              (bare (concat "[ \t]*" run (substring run 0 1) "*[ \t]*$")))
         (catch 'end
@@ -1238,7 +1264,7 @@ ending the opener (each empty when there is none)."
                  (or format-end opener-beg)
                  (or (car run) opener-beg)             ; attribute run
                  (or (cdr run) opener-beg)))
-          (put-text-property (match-beginning 2) (match-end 2) 'carve-fence-body t)
+          (put-text-property (match-beginning 2) closer-end 'carve-fence-body t)
           ;; Inside a quote the markers of the body lines stay quote
           ;; markers; the body's code face keeps them.
           (carve--paint-quote-markers (min (1+ opener-end) closer-beg)
@@ -1626,7 +1652,9 @@ was left live here, so an emphasis run after an unclosed backtick colored."
                         (goto-char beg)
                         (/= 0 (logand 1 (skip-chars-backward "\\\\"))))))
         (unless (or delimiter escaped (carve--in-fence-body-p beg))
-          (let* ((paragraph (carve--prose-end limit))
+          (let* ((paragraph (if (save-match-data (carve--owning-line-block beg))
+                                (min limit (line-end-position))
+                              (carve--prose-end limit)))
                  (close (carve--closing-backtick-run open-end paragraph len))
                  (end (if close (min limit (+ close len)) paragraph)))
             (goto-char end)
@@ -3211,14 +3239,30 @@ can reach."
          (progn (goto-char (match-end 0))
                 (memq (carve--line-kind) '(text marker))))))
 
+(defun carve--owning-line-block (pos)
+  "Return the width of the line block enclosing POS, if present."
+  (save-excursion
+    (goto-char pos)
+    (beginning-of-line)
+    (let ((tab-width 4) host)
+      (while (looking-at "[ \t]*> ")
+        (goto-char (match-end 0))
+        (push 'quote host))
+      (let ((base (current-column)))
+        (skip-chars-forward " \t")
+        (carve--line-block-width (carve--prior-host-state host)
+                                 (- (current-column) base))))))
+
 (defun carve--item-prefix-active-p ()
   "Reject lazy item markers and initials before a candidate fence."
   (save-excursion
     (beginning-of-line)
     (catch 'invalid
       (let (item (tab-width 4))
-        (when (and (looking-at (rx (* (in " \t")) (or "> " (regexp carve--fence-item-re))))
-                   (car (carve--prior-host-state nil)))
+        (skip-chars-forward " \t")
+        (when (and (looking-at (rx (or "> " (regexp carve--fence-item-re) "```")))
+                   (or (carve--line-block-width (carve--prior-host-state nil) (current-column))
+                       (carve--owning-line-block (point))))
           (throw 'invalid nil))
         (while (progn (skip-chars-forward " \t")
                       (looking-at (rx (or "> " (regexp carve--fence-item-re)))))
