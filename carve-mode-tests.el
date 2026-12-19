@@ -2957,3 +2957,18 @@ last part applies nothing (C2-B-254)."
         (should (eq (carve-test--face-at lazy token) 'carve-code-face)))
       (should (carve-test--face-includes
                (carve-test--face-at active "*w*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-div-attributes-with-backticks ()
+  "A backtick in a real div title or value cannot take the attribute face."
+  (dolist (src '("::: note \"a ` b\" {.y}\n" "> ::: note {key=\"a ` b\"}\n"))
+    (should (eq (carve-test--face-at src "{") 'carve-attribute-face))))
+
+(ert-deftest carve-test-div-after-continuation ()
+  "Resume a real quote and preserve spans in lazy quoted text."
+  (dolist (src '("> `start\ncontinued\n> ::: note {.x}\n> *body*\n> :::"
+                 "::: note {data=\"[x](url)\"}\n"))
+    (should (eq (carve-test--face-at src "{") 'carve-attribute-face)))
+  (dolist (start '("text `start\n:::{.x}" "  text `start"))
+    (let ((src (concat start "\n> ::: note {.y}\nend` *after*")))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*after*") 'carve-bold-face)))))
