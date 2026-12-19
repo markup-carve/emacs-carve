@@ -326,8 +326,14 @@ the author did not type."
       (one-or-more ">" (or " " line-end) (zero-or-more (in " \t"))))
   "One or more block quote markers at the start of a line.")
 
+(defconst carve--fence-prefix-re
+  (rx line-start (zero-or-more (in " \t"))
+      (zero-or-more (or "> " (seq (regexp carve--list-marker-re) " "))
+                    (zero-or-more (in " \t"))))
+  "Quote and item prefixes leading to a possible fence.")
+
 (defconst carve--verbatim-fence-re
-  (rx line-start (opt (regexp carve--quote-prefix-re)) (zero-or-more (in " \t"))
+  (rx (regexp carve--fence-prefix-re)
       (group (>= 3 ?`))
       (zero-or-more not-newline) line-end)
   "Match a line that opens a code, raw, or math fence.
@@ -398,7 +404,7 @@ markers only is lazy when its own markers are."
               (setq result
                     (cond
                      ((memq (carve--line-kind) '(text marker)) t)
-                     ((looking-at "[ \t]*:: ") t)
+                     ((looking-at "[ \t]*:: ") nil)
                      ((eq (carve--line-kind) 'block) nil)
                      (t (carve--paragraph-state))))
               (setq depth 0))))))
@@ -738,8 +744,7 @@ VALUE-STOPS is a string of further characters an unquoted value stops at."
 (defconst carve--code-opener-attribute-re
   (pcase-let ((`(,title ,label ,run) carve--opener-attribute-parts))
     (rx-to-string
-     `(seq line-start (opt (regexp ,carve--quote-prefix-re))
-           (zero-or-more (in " \t")) (>= 3 ?`) (opt " ")
+     `(seq (regexp ,carve--fence-prefix-re) (>= 3 ?`) (opt " ")
            (or (seq (or (seq (one-or-more (in "a-zA-Z0-9#+./_-"))
                              (opt (one-or-more " ") ,title))
                         ,title)
@@ -916,19 +921,12 @@ directly above (C2-B-232, C2-B-233)."
            ((looking-at ":::") (carve--scan-div))
            ((and (looking-at carve--verbatim-fence-re)
                  (carve--fence-line-opens-p))
-            (let* ((fence (match-string 1))
-                   (beg (point))
-                   (column (save-excursion (goto-char (match-beginning 1))
-                                           (current-column)))
-                   (body (min (point-max) (1+ (line-end-position))))
-                   (closer (carve--closing-fence body (point-max) (aref fence 0)
-                                                 (length fence) column)))
-              (cond
-               (closer (push (cons beg (cdr closer)) carve--verbatim-cache)
-                       (goto-char (cdr closer)))
-               ((zerop column) (push (cons beg (point-max)) carve--verbatim-cache)
-                (setq carve--verbatim-open beg)
-                (goto-char (point-max))))))
+            (let ((beg (point))
+                  (end (carve--fence-end (match-beginning 1) (match-string 1))))
+              (push (cons beg (cdr end)) carve--verbatim-cache)
+              (when (= (car end) (point-max))
+                (setq carve--verbatim-open beg))
+              (goto-char (cdr end))))
            ((looking-at carve--comment-fence-re)
             (let* ((fence (match-string 1))
                    (beg (point))
@@ -1009,82 +1007,61 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
       (group (not (in " \t\n")) (zero-or-more not-newline)) line-end)
   "Match a heading line: `=' or `#' markers (C2-B-151, C2-B-152).")
 
-(defun carve--closing-fence (from limit char len column)
-  "Find a fence closer between FROM and LIMIT, or nil.
-CHAR and LEN describe the opener\='s delimiter run and COLUMN is the column it
-opened at.  A closer is a run of CHAR at least LEN long, alone on its line, AT
-THE OPENER\'S OWN COLUMN (PART 9 S2): a run indented past the opener is
-CONTENT, which is what lets a document about Carve hold a Carve fence as
-sample text.  The column is compared as a column and not as a string of
-whitespace, so a tab-indented opener still meets a space-indented closer that
-lands on the same one.
+(defun carve--fence-host (opener)
+  "Return the continuation requirements before OPENER, outermost first.
+Each quote needs its marker and each item needs its content column,
+measured from the preceding marker."
+  (save-excursion
+    (goto-char opener)
+    (beginning-of-line)
+    (let (host (base 0))
+      (while (< (point) opener)
+        (skip-chars-forward " \t" opener)
+        (cond
+         ((looking-at "> ")
+          (forward-char 2)
+          (push 'quote host))
+         ((looking-at (concat carve--list-marker-re " +"))
+          (goto-char (match-end 0))
+          (push (- (current-column) base) host))
+         (t (goto-char opener)))
+        (setq base (current-column)))
+      (nreverse host))))
 
-A fence inside a block quote closes at the same quote depth, and a line
-with fewer quote markers ends the quote and with it the fence.
+(defun carve--enter-host (host)
+  "Advance past HOST on this line and return non-nil if it owns the line."
+  (catch 'outside
+    (dolist (part host)
+      (if (eq part 'quote)
+          (progn
+            (skip-chars-forward " \t")
+            (unless (looking-at ">\\(?: \\|$\\)") (throw 'outside nil))
+            (goto-char (match-end 0)))
+        (let ((target (+ (current-column) part)))
+          (while (and (< (current-column) target) (memq (char-after) '(32 9)))
+            (forward-char))
+          (unless (or (eolp) (>= (current-column) target))
+            (throw 'outside nil)))))
+    t))
 
-Returns a cons of the closer\='s bounds."
-  (let ((depth (save-excursion
-                 ;; FROM is the opener's line end or the next line's start.
-                 (goto-char from)
-                 (when (and (bolp) (not (bobp))) (forward-line -1))
-                 (carve--quote-depth))))
-    (if (zerop depth)
-        (let ((re (concat "^[ \t]*" (regexp-quote (make-string len char))
-                          (string char) "*[ \t]*$")))
-          (save-excursion
-            (goto-char from)
-            (catch 'found
-              (while (re-search-forward re limit t)
-                (let ((beg (match-beginning 0))
-                      (end (match-end 0)))
-                  (when (= column (save-excursion
-                                    (goto-char beg)
-                                    (skip-chars-forward " \t")
-                                    (current-column)))
-                    (throw 'found (cons beg end)))))
-              nil)))
-      (carve--quoted-closing-fence
-       from limit char len
-       (save-excursion
-         (goto-char from)
-         (when (and (bolp) (not (bobp))) (forward-line -1))
-         (- column (carve--quote-content-column depth)))
-       depth))))
-
-(defun carve--quoted-closing-fence (from limit char len column depth)
-  "Find the closer of a fence at quote DEPTH between FROM and LIMIT, or nil.
-CHAR and LEN are as for `carve--closing-fence'.  COLUMN counts from the
-quote\='s content column, so a closer behind a differently indented
-prefix still meets the opener.  The quote ends
-at the first line with fewer than DEPTH markers, or at the end of the
-buffer, and ends the fence with it: that returns an empty closer at the
-end of the last quoted line, so callers that step one line past the
-closer still read the line that ended the quote.  As at the top level,
-an opener that may stand in a list item, two columns or more into the
-quote, is a block only with a closer."
-  (let ((re (concat "[ \t]*" (regexp-quote (make-string len char))
-                    (string char) "*[ \t]*$")))
+(defun carve--fence-end (opener run)
+  "Find the bounds of the closer for RUN at OPENER (C2-B-109 to C2-B-111).
+A container end acts as an empty closer on the last owned line."
+  (save-match-data
     (save-excursion
-      (goto-char from)
-      (unless (bolp) (forward-line 1))
-      (catch 'found
-        ;; The line at LIMIT is still read for a quote end.
-        (while (and (<= (point) limit) (not (eobp)))
-          (when (< (carve--quote-depth) depth)
-            (throw 'found (and (< column 2)
-                               (cons (1- (point)) (1- (point))))))
-          (when (and (< (point) limit)
-                     (= (carve--quote-depth) depth)
-                     (looking-at carve--quote-prefix-re)
-                     (progn (goto-char (match-end 0))
-                            (looking-at re))
-                     (= column (- (save-excursion
-                                    (skip-chars-forward " \t")
-                                    (current-column))
-                                  (carve--quote-content-column depth))))
-            (throw 'found (cons (point) (line-end-position))))
-          (forward-line 1))
-        (and (eobp) (< column 2) (cons (point) (point)))))))
+      (goto-char opener)
+      (forward-line 1)
+      (let ((host (carve--fence-host opener))
+            (bare (concat "[ \t]*" run (substring run 0 1) "*[ \t]*$")))
+        (catch 'end
+          (while (not (eobp))
+            (let ((start (point)))
+              (unless (carve--enter-host host)
+                (throw 'end (cons (1- start) (1- start))))
+              (when (looking-at bare)
+                (throw 'end (cons (point) (line-end-position)))))
+            (forward-line 1))
+          (cons (point-max) (point-max)))))))
 
 (defun carve--search-outside-metadata (re limit)
   "Search for RE before LIMIT, skipping metadata blocks font-lock has painted."
@@ -1141,24 +1118,12 @@ stepped over whole: a fence in it is comment."
 Set match groups so font-lock can color the opener, body, and closer.
 Group 1 is the whole opener line, group 2 the body, group 3 the closer,
 group 4 the `=FORMAT' token of a raw block and group 5 the attribute run
-ending the opener (each empty when there is none).
-
-LEADING WHITESPACE IS PART OF THE OPENER.  A fence opens at its
-container's content column, which is zero only at the top level, so an
-indented fence inside a list item is a fence too.  Without that the
-indented opener fell through to the INLINE code-span rule, which took the
-third backtick as a span opener and ran across the body to the closer -
-two backticks left as prose and a multi-line span claiming a block.  It is
-the same over-approximation the thematic-break rule makes: a per-line
-matcher cannot tell a container's indent from a stray one, and painting
-an indented fence at the top level is the cheaper error."
+ending the opener (each empty when there is none)."
   (catch 'done
     (while (carve--search-fence-opener limit)
       (let* ((fence (match-string 1))
-             (char (aref fence 0))
              (len (length fence))
              (opener-beg (match-beginning 1))
-             (column (save-excursion (goto-char opener-beg) (current-column)))
              (opener-end (save-excursion
                            (goto-char opener-beg)
                            (line-end-position)))
@@ -1169,11 +1134,7 @@ an indented fence at the top level is the cheaper error."
                              (skip-chars-forward " \t")
                              (point))))
              (format-end (and format-beg (match-end 0)))
-             ;; THE CLOSER SITS AT THE OPENER'S OWN COLUMN, and this used to
-             ;; take one at ANY indent - so a delimiter-shaped line indented
-             ;; INSIDE the body ended the block early and everything after the
-             ;; sample went live (markup-carve/emacs-carve#21).
-             (closer (carve--closing-fence (point) limit char len column))
+             (closer (carve--fence-end opener-beg fence))
              ;; A raw fence takes no attributes (C2-B-105).
              (run (and (not format-beg)
                        (save-excursion
@@ -1181,74 +1142,28 @@ an indented fence at the top level is the cheaper error."
                          (beginning-of-line)
                          (and (looking-at carve--code-opener-attribute-re)
                               (cons (match-beginning 1) (match-end 1)))))))
-        ;; Find the closing fence (same char, at least as long).
-        (if closer
-            (let ((closer-beg (car closer))
-                  (closer-end (cdr closer)))
-              ;; Match data: 0=all 1=opener line 2=body 3=closer 4=raw format
-              ;; 5=attribute run.
-              (set-match-data
-               (list opener-beg closer-end
-                     opener-beg opener-end                 ; opener line
-                     (min (1+ opener-end) closer-beg) closer-beg ; body
-                     closer-beg closer-end                 ; closer
-                     (or format-beg opener-beg)            ; raw `=FORMAT'
-                     (or format-end opener-beg)
-                     (or (car run) opener-beg)             ; attribute run
-                     (or (cdr run) opener-beg)))
-              ;; Inside a quote the markers of the body lines stay quote
-              ;; markers; the body's code face keeps them.
-              (carve--paint-quote-markers (min (1+ opener-end) closer-beg)
-                                          closer-beg
-                                          (save-excursion
-                                            (goto-char opener-beg)
-                                            (carve--quote-depth)))
-              ;; Past the closer, so the next call does not read the block's
-              ;; own body as a stack of openers.  `carve--closing-fence' looks
-              ;; without moving, where the search it replaced moved.
-              (goto-char closer-end)
-              (throw 'done t))
-          ;; UNTERMINATED: A BLOCK ONLY AT COLUMN ZERO, and there it runs to
-          ;; the end of the DOCUMENT.
-          ;;
-          ;; This used to set the body group to an EMPTY range at point and
-          ;; jump to the limit, so only the opener line was painted and every
-          ;; markup character below it stayed live - bold inside a block the
-          ;; engine renders as code (markup-carve/emacs-carve#27).  The comment
-          ;; here said "color to LIMIT and stop", which is what it was meant to
-          ;; do and did not.
-          ;;
-          ;; POINT-MAX, NOT LIMIT.  `limit' is the font-lock region, not the
-          ;; buffer, so painting to it is only correct while the region happens
-          ;; to be the whole buffer.  `carve--extend-region-to-paragraphs'
-          ;; widens the region to the end of the buffer whenever an
-          ;; unterminated opener is above it, which is what makes these agree.
-          ;;
-          ;; AN INDENTED OPENER IS LEFT ALONE, because it is not a block at
-          ;; all.  Measured on the engine: at the top level
-          ;;
-          ;;       ```
-          ;;     *b*
-          ;;        ```
-          ;;
-          ;; parses to a paragraph holding an inline `code' span, with no block
-          ;; anywhere - so painting its body as code to the end of the buffer
-          ;; would make the mode contradict the render it exists to preview,
-          ;; and one stray indented delimiter would take the rest of the file
-          ;; with it.  A TERMINATED indented fence is still a fence: that is the
-          ;; documented over-approximation above, and it is not widened here.
-          (when (zerop column)
-            (set-match-data
-             (list opener-beg (point-max)
-                   opener-beg opener-end                          ; opener line
-                   (min (1+ opener-end) (point-max)) (point-max)  ; body
-                   (point-max) (point-max)                        ; closer
-                   (or format-beg opener-beg)                     ; raw `=FORMAT'
-                   (or format-end opener-beg)
-                   (or (car run) opener-beg)                      ; attribute run
-                   (or (cdr run) opener-beg)))
-            (goto-char (point-max))
-            (throw 'done t)))))
+        (let ((closer-beg (car closer))
+              (closer-end (cdr closer)))
+          ;; Match data: 0=all 1=opener line 2=body 3=closer 4=raw format
+          ;; 5=attribute run.
+          (set-match-data
+           (list opener-beg closer-end
+                 opener-beg opener-end                 ; opener line
+                 (min (1+ opener-end) closer-beg) closer-beg ; body
+                 closer-beg closer-end                 ; closer
+                 (or format-beg opener-beg)            ; raw `=FORMAT'
+                 (or format-end opener-beg)
+                 (or (car run) opener-beg)             ; attribute run
+                 (or (cdr run) opener-beg)))
+          ;; Inside a quote the markers of the body lines stay quote
+          ;; markers; the body's code face keeps them.
+          (carve--paint-quote-markers (min (1+ opener-end) closer-beg)
+                                      closer-beg
+                                      (save-excursion
+                                        (goto-char opener-beg)
+                                        (carve--quote-depth)))
+          (goto-char closer-end)
+          (throw 'done t))))
     nil))
 
 ;;;; Native fontification of fence bodies
@@ -3272,28 +3187,6 @@ fence-shaped line ends it because a fence opens a block wherever it stands."
       (forward-line 1))
     (min (point) limit)))
 
-(defun carve--verbatim-fence-opens-block-p (limit)
-  "Non-nil when the fence line at point opens a block, bounded by LIMIT.
-Point is on a line matching `carve--verbatim-fence-re\=', with its match data
-current.  A fence with a closer opens a block at any indent, which is this
-mode's documented over-approximation.  An UNTERMINATED one opens a block only
-at column zero: indented at the top level the engine reads it as an inline
-code span with no block anywhere, so treating its body as verbatim to the end
-of the buffer would claim a block the render does not have."
-  (let* ((fence (match-string 1))
-         (char (aref fence 0))
-         (len (length fence))
-         (opener-beg (match-beginning 1))
-         (column (save-excursion (goto-char opener-beg) (current-column)))
-         (body (min limit (1+ (line-end-position)))))
-    (or (zerop column)
-        ;; SAVE THE MATCH DATA.  `carve--closing-fence' searches, and the
-        ;; caller reads `match-string' from the `looking-at' that selected
-        ;; this branch AFTER this predicate returns - so clobbering it here
-        ;; hands the caller a different fence's groups.
-        (and (save-match-data (carve--closing-fence body limit char len column))
-             t))))
-
 (defun carve--syntax-propertize (start end)
   "Write this mode's syntax properties over the region START to END.
 Walks blocks, because that is the state the question needs: the body of a
@@ -3310,26 +3203,11 @@ to the end of its paragraph."
           (carve--inert-percent (point) fm)
           (goto-char fm)
           (forward-line 1)))
-       ;; THE TWO PASSES AGREE ON WHAT AN UNTERMINATED FENCE IS.  This one
-       ;; used to make an unterminated opener's body verbatim to the end of
-       ;; the buffer at ANY indent, while the font-lock matcher painted only
-       ;; the opener line - so the same three lines were a block to one pass
-       ;; and prose to the other.  Both now read it the same way: a block at
-       ;; column zero, running to the end of the document, and nothing at all
-       ;; when it is indented, which is what the engine reads
-       ;; (markup-carve/emacs-carve#27).
        ((and (looking-at carve--verbatim-fence-re)
-             (carve--fence-line-opens-p)
-             (carve--verbatim-fence-opens-block-p end))
-        (let* ((fence (match-string 1))
-               (char (aref fence 0))
-               (len (length fence))
-               (column (save-excursion
-                         (goto-char (match-beginning 1))
-                         (current-column)))
+             (carve--fence-line-opens-p))
+        (let* ((closer (carve--fence-end (match-beginning 1) (match-string 1)))
                (body (min end (1+ (line-end-position))))
-               (closer (carve--closing-fence body end char len column))
-               (body-end (if closer (car closer) end)))
+               (body-end (min end (car closer))))
           ;; A quote that ends right below its opener leaves no body.
           (carve--inert-percent body (max body body-end))
           (goto-char body-end)

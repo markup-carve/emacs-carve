@@ -2972,3 +2972,21 @@ last part applies nothing (C2-B-254)."
     (let ((src (concat start "\n> ::: note {.y}\nend` *after*")))
       (should (carve-test--face-includes
                (carve-test--face-at src "*after*") 'carve-bold-face)))))
+(ert-deftest carve-test-fence-container-ownership ()
+  "A fence follows the quote or item that opened it (#110)."
+  (dolist (row '(("> ```\n> foo\n>  ```\n> *outside*" "foo" "*outside*")
+                 ("> - ```js\n>   x\n>   ```\n> *b*" "x" "*b*")
+                 (">   ```js {.x}\n> *b*" "*b*")
+                 ("> first\ncontinued\n> ```js {.x}\n> *b*\n*outside*" "*b*" "*outside*")
+                 ("> :: term\n> > ```js {.x}\n> > *code*\n> *outside*" "*code*" "*outside*")
+                 ("```js\ncode\n  ```\n*x*" "code" "*x*")
+                 ("> 1. ```js {.x}\n>    body\n> *outside*" "body" "*outside*")))
+    (let ((src (car row)))
+      (should (carve-test--face-includes
+               (carve-test--face-at src (cadr row)) 'carve-code-face))
+      (when (string-match-p "{.x}" src)
+        (should (carve-test--face-includes
+                 (carve-test--face-at src "{.x}") 'carve-attribute-face)))
+      (when (nth 2 row)
+        (should (carve-test--face-includes
+                 (carve-test--face-at src (nth 2 row)) 'carve-bold-face))))))
