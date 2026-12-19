@@ -320,11 +320,56 @@ the author did not type."
       (one-or-more ">" (or " " line-end) (zero-or-more (in " \t"))))
   "One or more block quote markers at the start of a line.")
 
+(defconst carve--language-item-rx
+  '(seq ":" (opt (seq (one-or-more (in "a-zA-Z0-9"))
+                      (zero-or-more (seq "-" (one-or-more (in "a-zA-Z0-9")))))))
+  "The `rx' form of a language part `:tag' (C2-I-030).
+The tag is empty or runs of letters and digits joined by single hyphens;
+0.2 sets no length on a run.")
+
+(eval-and-compile
+  (defun carve--quoted-rx (q)
+    "Return the `rx' form of text quoted in Q on one line, with escapes.
+Runs of plain characters are matched as runs, so a long value does not
+overflow the regexp stack."
+    `(seq ,q (zero-or-more (not (in ,q "\\\n")))
+          (zero-or-more "\\" (not (in "\n")) (zero-or-more (not (in ,q "\\\n"))))
+          ,q))
+
+  (defun carve--attribute-item-form (value-stops)
+    "Return the `rx' form of one attribute block part (C2-I-029 to C2-I-033).
+VALUE-STOPS is a string of further characters an unquoted value stops at."
+    (let* ((name '(one-or-more (in "a-zA-Z0-9_-")))
+           (key '(seq (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-"))))
+           ;; A bare key does not start with `_' (C2-I-031).
+           (bare-key '(seq (in "a-zA-Z") (zero-or-more (in "a-zA-Z0-9_-"))))
+           (quoted (lambda (q) (carve--quoted-rx q)))
+           (value `(or ,(funcall quoted "\"") ,(funcall quoted "'")
+                       (one-or-more (not (in " \t\"'\\|}\n" ,value-stops))))))
+      `(or ,carve--language-item-rx
+           (seq (in ".#") ,name)
+           (seq ,key "=" ,value)
+           ,bare-key))))
+
+(defconst carve--attribute-item-rx (carve--attribute-item-form "")
+  "The `rx' form of one part of an attribute block (C2-I-029 to C2-I-033).")
+
+(defconst carve--attribute-block-rx
+  ;; Spaces only and one line (C2-I-028): a tab or a line break inside the
+  ;; braces makes it no attribute block.
+  `(seq "{" (zero-or-more " ") ,carve--attribute-item-rx
+        (zero-or-more (seq (one-or-more " ") ,carve--attribute-item-rx))
+        (zero-or-more " ") "}")
+  "The `rx' form of one valid attribute block (C2-I-028 to C2-I-034).")
+
+(defconst carve--marker-attribute-re (rx-to-string carve--attribute-block-rx)
+  "One valid attribute block glued to a marker.")
+
 (defconst carve--fence-item-re
   (rx (or ": " (seq "[^" (+ (not (in "[]\n"))) "]: ")
           (seq (or (in "-*") "." (seq (** 1 9 digit) (in ".)"))
                    (seq (or (in "a-zA-Z") (** 2 9 (in "ivxlcdmIVXLCDM"))) (in ".)")))
-               (* "{" (* (not (in "}\n"))) "}") " "
+               (* (regexp carve--marker-attribute-re)) " "
                (opt (opt " ") "[" (in ?\s ?x ?X ?_ ?/ ?! ?- ?> ??) "]" " "))))
   "Candidate body prefix, validated by `carve--valid-body-prefix-p'.")
 
@@ -335,11 +380,13 @@ the author did not type."
       (or "ix" "iv" (seq (opt "v") (** 0 3 "i"))) string-end)
   "Canonical Roman numerals (C2-B-036).")
 
-(defun carve--valid-body-prefix-p ()
-  "Check marker spelling, task spacing and description context at point."
+(defun carve--valid-body-prefix-p (&optional replay)
+  "Check marker spelling, task spacing and description context at point.
+During REPLAY a padded task box still leaves an ordinary list item."
   (save-match-data
     (let ((case-fold-search nil))
       (cond
+       ((looking-at "\\[\\^") (bolp))
        ((looking-at ": ") (carve--description-line-p))
        ((looking-at "\\. \\. ") nil)
        ((looking-at (rx (group (+ (in "a-zA-Z"))) (group (in ".)"))))
@@ -349,17 +396,17 @@ the author did not type."
           (and (or (= (length word) 1)
                    (and (or upper (equal word (downcase word)))
                         (string-match-p carve--roman-marker-re (downcase word))))
-               (carve--task-spacing-p initial))))
-       (t (carve--task-spacing-p nil))))))
+               (carve--task-spacing-p initial replay))))
+       (t (carve--task-spacing-p nil replay))))))
 
-(defun carve--task-spacing-p (initial)
-  "Check required spaces before a task box for an INITIAL or other marker."
+(defun carve--task-spacing-p (initial replay)
+  "Check spacing after an INITIAL or other marker, allowing text in REPLAY."
   (save-excursion
     (skip-chars-forward "^ {\n")
-    (while (looking-at "{[^}\n]*}") (goto-char (match-end 0)))
+    (while (looking-at carve--marker-attribute-re) (goto-char (match-end 0)))
     (and (or (not initial) (looking-at "  "))
-         (not (looking-at (concat (if initial "   " "  ")
-                                  "\\[[ xX_/!>?-]\\] "))))))
+         (or replay (not (looking-at (concat (if initial "   " "  ")
+                                             "\\[[ xX_/!>?-]\\] ")))))))
 
 (defconst carve--fence-prefix-re
   (rx line-start (zero-or-more (in " \t"))
@@ -727,48 +774,6 @@ or at the start of the document it is prose too."
 
 ;;;; Verbatim regions
 
-(defconst carve--language-item-rx
-  '(seq ":" (opt (seq (one-or-more (in "a-zA-Z0-9"))
-                      (zero-or-more (seq "-" (one-or-more (in "a-zA-Z0-9")))))))
-  "The `rx' form of a language part `:tag' (C2-I-030).
-The tag is empty or runs of letters and digits joined by single hyphens;
-0.2 sets no length on a run.")
-
-(eval-and-compile
-  (defun carve--quoted-rx (q)
-    "Return the `rx' form of text quoted in Q on one line, with escapes.
-Runs of plain characters are matched as runs, so a long value does not
-overflow the regexp stack."
-    `(seq ,q (zero-or-more (not (in ,q "\\\n")))
-          (zero-or-more "\\" (not (in "\n")) (zero-or-more (not (in ,q "\\\n"))))
-          ,q))
-
-  (defun carve--attribute-item-form (value-stops)
-    "Return the `rx' form of one attribute block part (C2-I-029 to C2-I-033).
-VALUE-STOPS is a string of further characters an unquoted value stops at."
-    (let* ((name '(one-or-more (in "a-zA-Z0-9_-")))
-           (key '(seq (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-"))))
-           ;; A bare key does not start with `_' (C2-I-031).
-           (bare-key '(seq (in "a-zA-Z") (zero-or-more (in "a-zA-Z0-9_-"))))
-           (quoted (lambda (q) (carve--quoted-rx q)))
-           (value `(or ,(funcall quoted "\"") ,(funcall quoted "'")
-                       (one-or-more (not (in " \t\"'\\|}\n" ,value-stops))))))
-      `(or ,carve--language-item-rx
-           (seq (in ".#") ,name)
-           (seq ,key "=" ,value)
-           ,bare-key))))
-
-(defconst carve--attribute-item-rx (carve--attribute-item-form "")
-  "The `rx' form of one part of an attribute block (C2-I-029 to C2-I-033).")
-
-(defconst carve--attribute-block-rx
-  ;; Spaces only and one line (C2-I-028): a tab or a line break inside the
-  ;; braces makes it no attribute block.
-  `(seq "{" (zero-or-more " ") ,carve--attribute-item-rx
-        (zero-or-more (seq (one-or-more " ") ,carve--attribute-item-rx))
-        (zero-or-more " ") "}")
-  "The `rx' form of one valid attribute block (C2-I-028 to C2-I-034).")
-
 (defconst carve--attribute-line-re
   (rx-to-string
    `(seq line-start (zero-or-more (in " \t"))
@@ -1054,28 +1059,17 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
                  (when (>= (car key) start) (remhash key carve--host-cache)))
                carve--host-cache))))
 
-(defun carve--body-marker-p ()
-  "Return non-nil at a body marker requiring indented continuations."
-  (or (and (looking-at carve--fence-item-re)
-           (carve--valid-body-prefix-p)
-           (not (carve--in-paragraph-p))
-           (not (looking-at "\\[\\^")))
-      (and (looking-at ": ") (carve--description-line-p))
-      (and (looking-at (rx "[^" (+ (not (in "]\n"))) "]:" (+ " ") (not (in " \t\n"))))
-           (not (carve--in-paragraph-p)))))
-
-(defun carve--replay-markers (base columns)
-  "Read all body markers relative to BASE, extending COLUMNS."
-  (when (carve--body-marker-p)
-    (push (1+ (- (current-column) base)) columns)
-    (when (looking-at carve--fence-item-re)
+(defun carve--replay-markers (base columns state)
+  "Read body markers relative to BASE, extending COLUMNS under STATE."
+  (when (and (not (eq (cadr state) 'prose))
+             (carve--ordered-interruption-p state (- (current-column) base)))
+    (while (and (looking-at carve--fence-item-re)
+                (carve--valid-body-prefix-p t)
+                (save-excursion (goto-char (match-end 0))
+                                (skip-chars-forward " \t") (not (eolp))))
+      (push (1+ (- (current-column) base)) columns)
       (goto-char (match-end 0))
-      (skip-chars-forward " \t")
-      (while (and (looking-at carve--fence-item-re)
-                  (carve--valid-body-prefix-p))
-        (push (1+ (- (current-column) base)) columns)
-        (goto-char (match-end 0))
-        (skip-chars-forward " \t"))))
+      (skip-chars-forward " \t")))
   columns)
 
 (defun carve--line-block-width (state pad)
@@ -1087,13 +1081,13 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
   (let* ((lazy (and (cadr state) (memq (carve--line-kind) '(text opener caption))))
          (columns (if lazy (cddr state)
                     (seq-drop-while (lambda (n) (> n pad)) (cddr state))))
-         (active (carve--replay-markers base columns))
-         (width (and (looking-at (rx (group (>= 3 ?:)) (+ " ") "|"
-                                     (or (in " \t{") line-end)))
+         (active (carve--replay-markers base columns state))
+         (width (and (looking-at (rx (group (>= 3 ?:)) (+ " ") "|"))
                      (length (match-string 1))))
-         (paragraph (and active (not width)
-                         (not (looking-at (rx (or "```" "%%%" "> "))))
-                         (eq (carve--line-kind) 'text))))
+         (paragraph (and (not width)
+                         (not (looking-at (rx (or "```" "%%%" "> " ":: " "---"))))
+                         (or lazy (eq (carve--line-kind) 'text))
+                         (if active 'item 'prose))))
     (cons width (cons paragraph active))))
 
 (defun carve--enter-replay-host (host)
@@ -1150,11 +1144,11 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
   (save-excursion
     (goto-char opener)
     (beginning-of-line)
-    (let (host (base 0) (tab-width 4))
+    (let (host explicit (base 0) (tab-width 4))
       (while (< (point) opener)
         (skip-chars-forward " \t" opener)
         (let* ((pad (- (current-column) base))
-               (item (and (> pad 0)
+               (item (and (not explicit) (> pad 0)
                           (seq-find (lambda (n) (<= n pad))
                                     (cddr (carve--prior-host-state (reverse host)))))))
           (when item (push item host))
@@ -1168,7 +1162,7 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
               (if (integerp (car host))
                   (setcar host (+ width (car host)))
                 (push width host)))
-            (setq base (1+ (current-column)))
+            (setq explicit t base (1+ (current-column)))
             (goto-char (match-end 0)))
            (t (goto-char opener)))))
       (nreverse host))))
@@ -3307,8 +3301,8 @@ can reach."
                                                     (- (current-column) base)))
                (and (not width) (looking-at "> ")))
         (forward-char 2)
-        (setq base (current-column))
-        (push 'quote host))
+        (setq base (current-column)
+              host (carve--fence-host (point))))
       width)))
 
 (defun carve--ordered-interruption-p (state pad)
@@ -3334,7 +3328,7 @@ can reach."
                        (setq base (save-excursion (goto-char end) (current-column))))
               (when (or (not (carve--valid-body-prefix-p))
                         (and (not item)
-                             (or (carve--in-paragraph-p)
+                             (or (eq (cadr (carve--prior-host-state (reverse host))) 'prose)
                                  (not (carve--ordered-interruption-p
                                        (carve--prior-host-state (reverse host))
                                        (- (current-column) base))))))

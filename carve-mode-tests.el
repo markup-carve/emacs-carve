@@ -3106,3 +3106,23 @@ last part applies nothing (C2-B-254)."
     (ert-info (src)
       (should (carve-test--face-includes
                (carve-test--face-at src "*body*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-replay-context ()
+  "Replay uses the same ownership and interruption rules as openers."
+  (dolist (src '("- item\n  2. text\n    %%%\n  *body*\n  %%%\n*out*"
+                 "a. one\nb. %%%\n  *body*\n  %%%\n*out*"
+                 "- > ::: |\n  > %%%\n  > *body*\n  > :::\n  > *out*"
+                 "- - inner\n-  %%%\n *body*\n*out*"
+                 "-  [x] text\n  %%%\n  *body*\n*out*"
+                 "::: |verse\n%%%\n*body*\n:::\n*out*"
+                 "-{title=\"}\"} %%%\n  *body*\n*out*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*body*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*out*") 'carve-bold-face))))
+  (dolist (src '("> [^n]: %%%\n>   *body*\n*out*"
+                 "  item\n- %%%\n  *body*\n*out*"
+                 "-{} %%%\n  *body*\n*out*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*body*") 'carve-bold-face)))))
