@@ -1007,15 +1007,21 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
 
 (defvar-local carve--host-cache nil
   "Continuation columns and line block width by prefix and line.")
-(defvar-local carve--host-tick nil
-  "Character modification tick for the host cache.")
+(defun carve--invalidate-hosts (beg _end _len)
+  "Keep continuation state through the beginning of the line edited at BEG."
+  (when carve--host-cache
+    (let ((start (save-excursion (goto-char beg) (line-beginning-position))))
+      (maphash (lambda (key _state)
+                 (when (>= (car key) start) (remhash key carve--host-cache)))
+               carve--host-cache))))
 
 (defun carve--body-marker-p ()
-  "Whether point starts a body whose continuation must be indented."
+  "Return non-nil at a body marker requiring indented continuations."
   (or (and (looking-at carve--marker-line-re)
            (not (carve--in-paragraph-p)))
       (and (looking-at ": ") (carve--description-line-p))
-      (looking-at (rx "[^" (+ (not (in "]\n"))) "]:"))))
+      (and (looking-at (rx "[^" (+ (not (in "]\n"))) "]:" (or " " line-end)))
+           (not (carve--in-paragraph-p)))))
 
 (defun carve--next-host-state (host state)
   "Read one line under HOST given prior STATE (line block width and columns)."
@@ -1031,26 +1037,33 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
           state))
        (t
         (let* ((pad (- (current-column) base))
-               (columns (seq-drop-while (lambda (n) (> n pad)) (cdr state)))
-               (width (and (looking-at (rx (group (>= 3 ?:)) " |" line-end))
+               (columns (if (and (cdr state) (< pad (cadr state))
+                                 (or (looking-at "%%\\(?:[^%]\\|$\\)")
+                                     (and (eq (carve--line-kind) 'text)
+                                          (eq (carve--paragraph-state) 'list))))
+                            (cdr state)
+                          (seq-drop-while (lambda (n) (> n pad)) (cdr state))))
+               (width (and (looking-at (rx (group (>= 3 ?:)) (+ " ") "|" (* (in " \t")) line-end))
                            (length (match-string 1)))))
           (when (carve--body-marker-p) (push (1+ pad) columns))
           (cons width columns)))))))
 
 (defun carve--prior-host-state (host)
   "Return the state before this line under HOST, reusing earlier lines."
-  (unless (equal carve--host-tick (buffer-chars-modified-tick))
-    (setq carve--host-cache (make-hash-table :test 'equal)
-          carve--host-tick (buffer-chars-modified-tick)))
+  (unless carve--host-cache
+    (setq carve--host-cache (make-hash-table :test 'equal)))
   (save-excursion
     (beginning-of-line)
     (let (lines state)
       (while (and (not (setq state (gethash (cons (point) host) carve--host-cache)))
                   (zerop (forward-line -1)))
-        (push (point) lines))
-      (dolist (pos lines)
-        (goto-char pos)
+        (let ((last (point)))
+          (goto-char (or (gethash (cons last 'opaque) carve--host-cache) last))
+          (push (cons (point) last) lines)))
+      (dolist (line lines)
+        (goto-char (car line))
         (setq state (or (carve--next-host-state host state) '(nil)))
+        (goto-char (cdr line))
         (forward-line 1)
         (puthash (cons (point) host) state carve--host-cache))
       state)))
@@ -1060,7 +1073,7 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
   (save-excursion
     (goto-char opener)
     (beginning-of-line)
-    (let (host (base 0))
+    (let (host (base 0) (tab-width 4))
       (while (< (point) opener)
         (skip-chars-forward " \t" opener)
         (let* ((pad (- (current-column) base))
@@ -1071,12 +1084,13 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
           (cond
            ((looking-at "> ")
             (forward-char 2)
+            (setq base (current-column))
             (push 'quote host))
            ((looking-at carve--fence-item-re)
             (push (- (1+ pad) (or item 0)) host)
+            (setq base (1+ (current-column)))
             (goto-char (match-end 0)))
-           (t (goto-char opener))))
-        (setq base (current-column)))
+           (t (goto-char opener)))))
       (nreverse host))))
 
 (defun carve--fence-quote-depth (opener)
@@ -1103,6 +1117,20 @@ A comment CLOSER can occur after only some of the markers."
     t))
 
 (defun carve--fence-end (opener run)
+  "Find the end of RUN at OPENER and remember which lines are opaque."
+  (let* ((tab-width 4)
+         (end (carve--scan-fence-end opener run)))
+    (save-excursion
+      (goto-char opener)
+      (let ((start (line-beginning-position)))
+        (goto-char (cdr end))
+        (when (> (line-beginning-position) start)
+          (unless carve--host-cache
+            (setq carve--host-cache (make-hash-table :test 'equal)))
+          (puthash (cons (line-beginning-position) 'opaque) start carve--host-cache))))
+    end))
+
+(defun carve--scan-fence-end (opener run)
   "Find the bounds of the closer for RUN at OPENER (C2-B-109 to C2-B-111).
 A container end acts as an empty closer on the last owned line."
   (save-match-data
@@ -1210,6 +1238,7 @@ ending the opener (each empty when there is none)."
                  (or format-end opener-beg)
                  (or (car run) opener-beg)             ; attribute run
                  (or (cdr run) opener-beg)))
+          (put-text-property (match-beginning 2) (match-end 2) 'carve-fence-body t)
           ;; Inside a quote the markers of the body lines stay quote
           ;; markers; the body's code face keeps them.
           (carve--paint-quote-markers (min (1+ opener-end) closer-beg)
@@ -1385,6 +1414,7 @@ returns nil, so font-lock itself applies nothing."
           (let ((end (min limit (cdr (carve--fence-end beg (match-string 1))))))
             ;; Replace the syntax table's line-comment delimiter faces too.
             (put-text-property beg end 'face 'font-lock-comment-face)
+            (put-text-property beg end 'carve-fence-body t)
             (carve--paint-quote-markers (min end (1+ (line-end-position)))
                                         end (carve--fence-quote-depth beg))
             (goto-char end)
@@ -1558,9 +1588,7 @@ its place."
 
 (defun carve--in-fence-body-p (pos)
   "Return non-nil if POS already belongs to a fontified opaque block."
-  (let ((face (get-text-property pos 'face)))
-    (seq-intersection (if (listp face) face (list face))
-                      '(carve-code-face font-lock-comment-face))))
+  (get-text-property pos 'carve-fence-body))
 
 (defun carve--fontify-code-span (limit)
   "Search for a verbatim backtick run between point and LIMIT.
@@ -3188,7 +3216,10 @@ can reach."
   (save-excursion
     (beginning-of-line)
     (catch 'invalid
-      (let (item)
+      (let (item (tab-width 4))
+        (when (and (looking-at (rx (* (in " \t")) (or "> " (regexp carve--fence-item-re))))
+                   (car (carve--prior-host-state nil)))
+          (throw 'invalid nil))
         (while (progn (skip-chars-forward " \t")
                       (looking-at (rx (or "> " (regexp carve--fence-item-re)))))
           (let ((end (match-end 0)))
@@ -3606,6 +3637,8 @@ and a prefix argument prompts for FORMAT.  CLI errors are shown in the
               '(carve-font-lock-keywords nil nil nil nil
                 (font-lock-multiline . t)))
   (setq-local font-lock-multiline t)
+  (setq-local font-lock-extra-managed-props
+              (cons 'carve-fence-body font-lock-extra-managed-props))
   (add-hook 'font-lock-extend-region-functions
             #'carve--extend-region-to-paragraphs nil t)
   (setq-local syntax-propertize-function #'carve--syntax-propertize)
@@ -3622,6 +3655,7 @@ and a prefix argument prompts for FORMAT.  CLI errors are shown in the
   (when (boundp 'outline-search-function)
     (setq-local outline-search-function #'carve--outline-search))
   (add-hook 'after-change-functions #'carve--verbatim-invalidate nil t)
+  (add-hook 'after-change-functions #'carve--invalidate-hosts nil t)
   (setq-local paragraph-start carve--paragraph-start)
   (setq-local paragraph-separate carve--paragraph-separate)
   (setq-local fill-paragraph-function #'carve-fill-paragraph)

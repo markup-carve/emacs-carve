@@ -3018,3 +3018,16 @@ last part applies nothing (C2-B-254)."
     (should (carve-test--face-includes
              (carve-test--face-at (concat "- > " run "\n  > body\n  > " run) "> body")
              'carve-blockquote-face))))
+
+(ert-deftest carve-test-fence-host-replay ()
+  "Opaque payloads and lazy markers cannot start new containers."
+  (dolist (src '("!``*bold*`` and *out*"
+                 "- item\nlazy\n  %%%\n  *inside*\n*out*"
+                 "%%%\n- not a list\n  %%%\n\n  %%%\n  *hidden*\n*also*\n%%%\n*out*"
+                 "- - %%%\n   *in*\n  *out*"
+                 ":::  |  \n%%%\n*hidden*\n:::\n*out*"
+                 "::: |\n> %%%\n> *out*\n:::"
+                 "a\n[^n]: hello\n  %%%\n  *in*\n*also*\n%%%\n*out*"
+                 "    - %%%\n\t*out*\n*end*"))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*out*") 'carve-bold-face))))
