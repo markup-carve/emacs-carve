@@ -1775,6 +1775,18 @@ not escaped."
                                        (point)))
                      2))))))
 
+(defun carve--autolink-ends-at-p (pos)
+  "Return non-nil when a URL or email autolink ends right before POS."
+  (and (eq (char-before pos) ?>)
+       (save-excursion
+         (save-match-data
+           (goto-char pos)
+           (let (found)
+             (while (and (not found)
+                         (search-backward "<" (line-beginning-position) t))
+               (setq found (eq (carve--autolink-end (point) pos) pos)))
+             found)))))
+
 (defun carve--fontify-inline-attribute (limit)
   "Find an inline attribute block glued to a possible inline element before LIMIT."
   (catch 'found
@@ -1790,9 +1802,12 @@ not escaped."
                              ;; A block that opens with a key needs a closer
                              ;; that is surely a host: `x_{i}' and `x={v}'
                              ;; are prose.
-                             (if (memq (char-after (1+ beg)) '(?. ?# ?:))
+                             (if (string-match-p
+                                  "\\`{ *[.#:]"
+                                  (buffer-substring-no-properties beg end))
                                  '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?>)
                                '(?\] ?\) ?* ?/ ?~ ?` ?\})))
+                       (carve--autolink-ends-at-p beg)
                        ;; A colon only as the end of a `:name:' symbol.
                        (carve--symbol-ends-at-p beg)
                        (and (eq (char-before beg) ?|)

@@ -2746,11 +2746,13 @@ last part applies nothing (C2-B-254)."
 
 (ert-deftest carve-test-inline-attribute-key-first ()
   "A block that opens with a key attaches to a sure host only."
-  (dolist (src '("a [x]{k=v} t\n" "a *b*{a} t\n" "a [x]{disabled} t\n"))
+  (dolist (src '("a [x]{k=v} t\n" "a *b*{a} t\n" "a [x]{disabled} t\n"
+                 "a <https://a.b>{title=\"Link\"} t\n" "a <me@a.b>{k=v} t\n"
+                 "a <https://a.b>{ .foo} t\n"))
     (should (carve-test--face-includes
              (carve-test--face-at src "{")
              'carve-attribute-face)))
-  (dolist (src '("x_{i} t\n" "x={value} t\n" "a {a} t\n"))
+  (dolist (src '("x_{i} t\n" "x={value} t\n" "a {a} t\n" "a b>{k=v} t\n"))
     (should-not (carve-test--face-includes
                  (carve-test--face-at src "{")
                  'carve-attribute-face))))
