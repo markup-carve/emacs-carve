@@ -2744,3 +2744,20 @@ last part applies nothing (C2-B-254)."
              (carve-test--face-at src "{.x}")
              'carve-attribute-face))))
 
+(ert-deftest carve-test-attribute-run-takes-the-host-of-its-first-block ()
+  "A block glued behind a block has that block's host (C2-I-036)."
+  (should-not (carve-test--face-includes
+               (carve-test--face-at ":::{.x}{:de}\n" "{:de}")
+               'carve-attribute-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at "a :smile:{.x}{:de} t\n" "{:de}")
+           'carve-attribute-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at "a [x]{.a}{.b} t\n" "{.b}")
+           'carve-attribute-face)))
+
+(ert-deftest carve-test-rejected-attribute-block-keeps-an-inner-one ()
+  "A real attributed span inside a rejected candidate keeps its face."
+  (should (carve-test--face-includes
+           (carve-test--face-at "\\{.x title=\"[text]{.inner}\"}\n" "{.inner}")
+           'carve-attribute-face)))

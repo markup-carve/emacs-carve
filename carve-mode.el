@@ -1781,36 +1781,61 @@ not escaped."
                                        (point)))
                      2))))))
 
+(defun carve--attribute-block-before (pos)
+  "Return the start of an inline attribute block that ends at POS, or nil."
+  (save-excursion
+    (save-match-data
+      (goto-char pos)
+      (let ((bound (max (line-beginning-position) (- pos 512)))
+            found)
+        (while (and (not found) (search-backward "{" bound t))
+          (when (and (looking-at carve--inline-attribute-re)
+                     (= (match-end 0) pos))
+            (setq found (point))))
+        found))))
+
+(defun carve--inline-attribute-host-p (beg end)
+  "Return non-nil when the attribute block from BEG to END has a host.
+A block glued behind another block takes that block's host, so a run
+behind text is text as a whole (C2-I-036)."
+  (let* ((prefix (buffer-substring-no-properties (line-beginning-position) beg))
+         (suffix (buffer-substring-no-properties end (line-end-position)))
+         (bare (replace-regexp-in-string
+                "\\`[ \t]*\\(?:>[ \t]*\\)*" "" prefix))
+         (marker "\\(?:[-*.]\\|[0-9]\\{1,9\\}[.)]\\|[a-zA-Z][.)]\\|[ivxlcdmIVXLCDM]+[.)]\\)")
+         (before (and (eq (char-before beg) ?\})
+                      (carve--attribute-block-before beg))))
+    (if before
+        (carve--inline-attribute-host-p before beg)
+      (and (or (memq (char-before beg) '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?>))
+               ;; A colon only as the end of a `:name:' symbol.
+               (carve--symbol-ends-at-p beg)
+               (and (eq (char-before beg) ?|)
+                    (string-match-p "\\`|" bare)
+                    (string-match-p "\\`[ \t]*\\'" suffix))
+               (string-match-p (concat "\\`" marker "\\'") bare)
+               (and (string-match-p "\\`[ \t]*\\'" suffix)
+                    (or (and (string-match-p ">" prefix)
+                             (string-empty-p bare))
+                        (string-match-p
+                         (concat "\\`" marker "[ \t]+\\'") bare))))
+           (not (and (eq (char-before beg) ?\])
+                     (save-match-data
+                       (save-excursion
+                         (goto-char beg)
+                         (and (re-search-backward "\\[\\^[^]\n]*\\]" (line-beginning-position) t)
+                              (= (match-end 0) beg))))))))))
+
 (defun carve--fontify-inline-attribute (limit)
   "Find an inline attribute block glued to a possible inline element before LIMIT."
   (catch 'found
     (while (re-search-forward carve--inline-attribute-re limit t)
-      (let* ((beg (match-beginning 1))
-             (end (match-end 1))
-             (prefix (buffer-substring-no-properties (line-beginning-position) beg))
-             (suffix (buffer-substring-no-properties end (line-end-position)))
-             (bare (replace-regexp-in-string
-                    "\\`[ \t]*\\(?:>[ \t]*\\)*" "" prefix))
-             (marker "\\(?:[-*.]\\|[0-9]\\{1,9\\}[.)]\\|[a-zA-Z][.)]\\|[ivxlcdmIVXLCDM]+[.)]\\)"))
-        (when (and (or (memq (char-before beg) '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?>))
-                       ;; A colon only as the end of a `:name:' symbol.
-                       (carve--symbol-ends-at-p beg)
-                       (and (eq (char-before beg) ?|)
-                            (string-match-p "\\`|" bare)
-                            (string-match-p "\\`[ \t]*\\'" suffix))
-                       (string-match-p (concat "\\`" marker "\\'") bare)
-                       (and (string-match-p "\\`[ \t]*\\'" suffix)
-                            (or (and (string-match-p ">" prefix)
-                                     (string-empty-p bare))
-                                (string-match-p
-                                 (concat "\\`" marker "[ \t]+\\'") bare))))
-                   (not (and (eq (char-before beg) ?\])
-                             (save-match-data
-                               (save-excursion
-                                 (goto-char beg)
-                                 (and (re-search-backward "\\[\\^[^]\n]*\\]" (line-beginning-position) t)
-                                      (= (match-end 0) beg)))))))
-          (throw 'found t))))
+      (let ((beg (match-beginning 1))
+            (data (match-data)))
+        (if (carve--inline-attribute-host-p beg (match-end 1))
+            (progn (set-match-data data) (throw 'found t))
+          ;; A rejected block may hold a real one, as in a value.
+          (goto-char (1+ beg)))))
     nil))
 
 ;;;; Description context
