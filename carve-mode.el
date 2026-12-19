@@ -393,6 +393,9 @@ the lines behind at least as many markers that follow it."
                (setq steps (1+ steps)))
              t)
            (let ((above (carve--quote-depth)))
+             (if (>= above depth)
+                 ;; A marker-only line: lazy itself when its markers are.
+                 (and (< steps 200) (carve--nested-quote-lazy-p))
              (and (< 0 above depth)
                   (progn (move-to-column (carve--quote-content-column above))
                          ;; Text, or an item or term line, whose text the
@@ -402,7 +405,7 @@ the lines behind at least as many markers that follow it."
                           ((memq (carve--line-kind) '(text marker)) t)
                           ((looking-at "[ \t]*:: ") t)
                           ((eq (carve--line-kind) 'block) nil)
-                          (t (carve--paragraph-state))))))))))
+                          (t (carve--paragraph-state)))))))))))
 
 (defconst carve--marker-line-re
   (rx (zero-or-more (in " \t"))
@@ -1054,7 +1057,9 @@ prefix still meets the opener.  The quote ends
 at the first line with fewer than DEPTH markers, or at the end of the
 buffer, and ends the fence with it: that returns an empty closer at the
 end of the last quoted line, so callers that step one line past the
-closer still read the line that ended the quote."
+closer still read the line that ended the quote.  As at the top level,
+an opener that may stand in a list item, two columns or more into the
+quote, is a block only with a closer."
   (let ((re (concat "[ \t]*" (regexp-quote (make-string len char))
                     (string char) "*[ \t]*$")))
     (save-excursion
@@ -1063,7 +1068,8 @@ closer still read the line that ended the quote."
       (catch 'found
         (while (and (< (point) limit) (not (eobp)))
           (when (< (carve--quote-depth) depth)
-            (throw 'found (cons (1- (point)) (1- (point)))))
+            (throw 'found (and (< column 2)
+                               (cons (1- (point)) (1- (point))))))
           (when (and (= (carve--quote-depth) depth)
                      (looking-at carve--quote-prefix-re)
                      (progn (goto-char (match-end 0))
@@ -1074,7 +1080,7 @@ closer still read the line that ended the quote."
                                   (carve--quote-content-column depth))))
             (throw 'found (cons (point) (line-end-position))))
           (forward-line 1))
-        (and (eobp) (cons (point) (point)))))))
+        (and (eobp) (< column 2) (cons (point) (point)))))))
 
 (defun carve--search-outside-metadata (re limit)
   "Search for RE before LIMIT, skipping metadata blocks font-lock has painted."
@@ -1111,12 +1117,16 @@ comment."
   (let (found)
     (while (and (not found)
                 (carve--search-outside-metadata carve--fence-or-comment-re limit))
-      (if (match-beginning 1)
-          (setq found (carve--fence-line-opens-p))
-        ;; At least the opener's length and bare (C2-B-109).
-        (re-search-forward (concat "^[ \t]*" (regexp-quote (match-string 2))
-                                   "%*[ \t]*$")
-                           limit 'move)))
+      (cond
+       ((match-beginning 1) (setq found (carve--fence-line-opens-p)))
+       ;; The closer of a block the region starts inside.
+       ((let ((block (save-match-data
+                       (carve--verbatim-region-at (match-beginning 0)))))
+          (and block (< (car block) (match-beginning 0)))))
+       ;; At least the opener's length and bare (C2-B-109).
+       (t (re-search-forward (concat "^[ \t]*" (regexp-quote (match-string 2))
+                                     "%*[ \t]*$")
+                             limit 'move))))
     found))
 
 (defun carve--fontify-fenced-blocks (limit)
@@ -1581,6 +1591,17 @@ its place."
                   (throw 'done t))))))))
     nil))
 
+(defun carve--in-quoted-fence-body-p (pos)
+  "Non-nil when POS is on a quoted line inside a fence body.
+A quote can end such a fence without a closer, so the prose walk does
+not stop at its end, and a run in the body would pair past it."
+  (save-excursion
+    (save-match-data
+      (goto-char pos)
+      (and (> (carve--quote-depth) 0)
+           (let ((block (carve--verbatim-region-at pos)))
+             (and block (< (car block) (line-beginning-position))))))))
+
 (defun carve--fontify-code-span (limit)
   "Search for a verbatim backtick run between point and LIMIT.
 Group 1 is the whole span, its delimiter runs included.
@@ -1616,7 +1637,7 @@ was left live here, so an emphasis run after an unclosed backtick colored."
              (escaped (save-excursion
                         (goto-char beg)
                         (/= 0 (logand 1 (skip-chars-backward "\\\\"))))))
-        (unless (or delimiter escaped)
+        (unless (or delimiter escaped (carve--in-quoted-fence-body-p beg))
           (let* ((paragraph (carve--prose-end limit))
                  (close (carve--closing-backtick-run open-end paragraph len))
                  (end (if close (min limit (+ close len)) paragraph)))
@@ -3340,10 +3361,11 @@ every one of them its opener and its closer."
     ;; one is handed no opener and paints the body as ordinary markup.  That is
     ;; the shape a whole-buffer test cannot see, because there the region IS
     ;; the buffer and the bug never fires (markup-carve/emacs-carve#27).
-    ;; A metadata block is matched from its first line to its closer.
+    ;; A metadata block is matched from its first line to its closer, and so
+    ;; is a fence, whose closer a region ending inside it would not reach.
     (dolist (pos (list font-lock-beg (max font-lock-beg (1- font-lock-end))))
       (let ((block (carve--verbatim-region-at pos)))
-        (when (and block (eq (char-after (car block)) ?-))
+        (when block
           (when (> font-lock-beg (car block))
             (setq font-lock-beg (car block)
                   changed t))

@@ -2834,6 +2834,41 @@ last part applies nothing (C2-B-254)."
     (should-not (carve-test--face-includes (carve-test--face-at src "{.x}")
                                            'carve-attribute-face))))
 
+(ert-deftest carve-test-quoted-code-fence-third-review-shapes ()
+  "Partial regions, implicit ends, list-hosted closers, marker-only lines."
+  ;; A region that ends inside a quoted fence is widened to its closer.
+  (with-temp-buffer
+    (insert "> ```js {.x}\n> *b*\n> ```\n> *a*\n")
+    (carve-mode)
+    (font-lock-fontify-region 1 14)
+    (goto-char (point-min))
+    (search-forward "*b*")
+    (should (carve-test--face-includes
+             (get-text-property (1- (point)) 'face) 'carve-code-face)))
+  ;; A comment closer at the start of a region is no opener.
+  (let ((src "%%%\nfirst\n\nlast\n%%%\n\n```js {.x}\n*b*\n```\n"))
+    (with-temp-buffer
+      (insert src)
+      (carve-mode)
+      (font-lock-fontify-region (1+ (string-match "last" src)) (point-max))
+      (goto-char (point-min))
+      (search-forward "*b*")
+      (should (carve-test--face-includes
+               (get-text-property (1- (point)) 'face) 'carve-code-face))))
+  ;; A run in a body the quote ends does not pair past the quote.
+  (should (carve-test--face-includes
+           (carve-test--face-at "> ```\n> a ``` x\n*b*\n" "*b*")
+           'carve-bold-face))
+  ;; An indented quoted fence line without a closer is no block.
+  (should (carve-test--face-includes
+           (carve-test--face-at "> - ```js {.x}\n>   x\n>   ```\n>   *b*\n" "*b*")
+           'carve-bold-face))
+  ;; A marker-only lazy line keeps the next marked line lazy.
+  (should-not (carve-test--face-includes
+               (carve-test--face-at "> a\n> >\n> > ```js {.x}\n> > x\n> > ```\n"
+                                    "{.x}")
+               'carve-attribute-face)))
+
 (ert-deftest carve-test-quoted-fence-cache-follows-the-quote-end ()
   "An edit on the line that ended a quote re-reads the fence above it."
   (with-temp-buffer
