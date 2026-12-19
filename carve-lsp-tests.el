@@ -167,6 +167,18 @@ find-references to one folder, which is the failure this resolves."
   (let ((carve-lsp-settings nil))
     (should-not (carve-lsp--initialization-options))))
 
+(ert-deftest carve-lsp-severities-reach-the-server-as-documented ()
+  "The lint rules example of docs/guide.md serializes as the guide says."
+  (let ((carve-lsp-settings
+         '((severities . ((heading-marker-mixed . "warning")
+                          (plus-attach . "information")
+                          (bare-html-tag . "off"))))))
+    (should (equal (json-serialize (carve-lsp--initialization-options))
+                   (concat "{\"carve\":{\"severities\":{"
+                           "\"heading-marker-mixed\":\"warning\","
+                           "\"plus-attach\":\"information\","
+                           "\"bare-html-tag\":\"off\"}}}")))))
+
 (provide 'carve-lsp-tests)
 
 ;;; carve-lsp-tests.el ends here

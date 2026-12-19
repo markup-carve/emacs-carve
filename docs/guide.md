@@ -203,6 +203,28 @@ Setting `carve-lsp-autostart` to `nil` registers the server with the client but
 leaves starting it to you - registration alone is enough if you want it
 available rather than automatic.
 
+### Lint rules
+
+Carve 0.2.3 turns eight style rules off by default:
+`block-opener-overindented`, `fence-closer-indented`,
+`figure-group-single-panel`, `heading-marker-mixed`,
+`list-item-block-overindented`, `plus-attach`, `slash-emphasis-across-lines`
+and `table-column-arity`. A carve-lsp built on Carve 0.2.3 reports them only
+when the `severities` setting names them. Any severity except `"off"` turns a
+rule on, and `"off"` turns off any rule:
+
+```elisp
+(setq carve-lsp-settings
+      '((severities . ((heading-marker-mixed . "warning")
+                       (plus-attach . "information")
+                       (bare-html-tag . "off")))))
+(carve-lsp-setup)
+```
+
+The server receives this as
+`{"carve":{"severities":{"heading-marker-mixed":"warning","plus-attach":"information","bare-html-tag":"off"}}}`.
+The carve-lsp guide lists every rule and the other settings.
+
 ## Export
 
 Export comes from carve-lsp, not from `carve-mode`: without the language server
