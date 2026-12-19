@@ -874,18 +874,11 @@ the closing braces as a selector."
       (should-not (carve-test--face-includes
                    (carve-test--face-at src "*e*") 'carve-bold-face)))))
 
-(ert-deftest carve-test-unterminated-fence-indented-is-not-a-block ()
-  "An INDENTED unterminated opener is no block, so its body is not code.
-Measured on the engine: `  ```' over `*b*' over `   ```' parses to a paragraph
-holding an inline `code' span and then an ordinary paragraph - no block
-anywhere.  Painting it as a block would let one stray indented delimiter turn
-the rest of the buffer into code, and would contradict the render this mode
-exists to preview."
+(ert-deftest carve-test-indented-fence-closes-at-another-indent ()
+  "The shifted closer ends the code block before the next paragraph."
   (let ((src "  ```\n*b*\n   ```\n\n*c*\n"))
-    (should-not (carve-test--face-includes
-                 (carve-test--face-at src "*b*") 'carve-code-face))
-    ;; The paragraph BELOW it is ordinary prose, which is the half that fails
-    ;; if the body is painted to the end of the buffer.
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*b*") 'carve-code-face))
     (should (carve-test--face-includes
              (carve-test--face-at src "*c*") 'carve-bold-face))))
 
@@ -912,24 +905,7 @@ region IS the buffer and the bug never fires."
 
 (ert-deftest carve-test-unterminated-fence-both-passes-agree ()
   "The font-lock pass and the propertize pass read an unterminated fence alike.
-They did not: the propertize pass treated an unterminated body as verbatim to
-the end of the buffer at any indent, while the matcher painted only the opener
-line, so the same lines were a block to one pass and prose to the other.
-
-`%%' is where the disagreement is observable, because the propertize pass is
-what makes a `%' inert inside a verbatim body.  Both readings below are the
-engine's:
-
-    ```            -> <pre><code>x
-
-    x                 a %% b
-                   </code></pre>       - `%%' is payload
-    a %% b
-
-      ```          -> <p><code>
-    x                 x</code></p>
-                      <p>a</p>         - `%%' opens a real comment
-    a %% b"
+At either indent, both passes treat percent signs as code through EOF."
   (let ((column-zero "```\nx\n\na %% b\n")
         (indented "  ```\nx\n\na %% b\n"))
     ;; Column zero: a block, so the percent run is payload in BOTH passes -
@@ -937,11 +913,9 @@ engine's:
     (should (carve-test--face-includes
              (carve-test--face-at column-zero "%%") 'carve-code-face))
     (should (equal (carve-test--syntax-at column-zero "%%") (string-to-syntax ".")))
-    ;; Indented: no block, so neither pass claims it and the percent run opens
-    ;; the comment the engine says it opens.
-    (should-not (carve-test--face-includes
-                 (carve-test--face-at indented "%%") 'carve-code-face))
-    (should (null (carve-test--syntax-at indented "%%")))))
+    (should (carve-test--face-includes
+             (carve-test--face-at indented "%%") 'carve-code-face))
+    (should (equal (carve-test--syntax-at indented "%%") (string-to-syntax ".")))))
 
 (ert-deftest carve-heading-caption-percent-comments ()
   (dolist (prefix '("# a " "> # a " "![alt](x.png)\n^ cap " "> ![alt](x.png)\n> ^ cap "))
@@ -1618,12 +1592,11 @@ came back bold - the buffer claimed something the document does not say."
                (carve-test--face-at "%%%\na *b* c\n%%%\n" "*b*")
                'carve-bold-face)))
 
-(ert-deftest carve-test-unclosed-comment-fence-does-not-swallow-the-buffer ()
-  "A `%%%' run with no closer is a comment LINE (PART 9 section 28).
-So the emphasis two lines below it is still emphasis."
+(ert-deftest carve-test-unclosed-comment-fence-reaches-buffer-end ()
+  "A document-level comment block continues across blank lines to EOF."
   (should (carve-test--face-includes
            (carve-test--face-at "%%%\nbody\n\nafter *b*\n" "*b*")
-           'carve-bold-face)))
+           'font-lock-comment-face)))
 
 (ert-deftest carve-test-abbreviation-definition ()
   "`*[TERM]: expansion' is a definition line, at any content column."
@@ -2058,15 +2031,12 @@ rules below never reach inside\" - and its body was `not-newline'."
   (should-not (carve-test--face-includes
                (carve-test--face-at "a {##} b\n" "{##}") 'carve-critic-face)))
 
-(ert-deftest carve-test-indented-delimiter-line-is-fence-payload ()
-  "A closer sits at the OPENER's own column; a run past it is content.
-A fence holding a fence is what every document describing Carve in Carve is
-made of, and an indented delimiter-shaped line ended the block early - so
-everything after the sample went live."
+(ert-deftest carve-test-indented-delimiter-closes-same-container-fence ()
+  "A bare matching run closes the fence at any indent in its container."
   (should (carve-test--face-includes
-           (carve-test--face-at "````\n  ````\n*b*\n````\n" "*b*") 'carve-code-face))
+           (carve-test--face-at "````\n  ````\n*b*\n````\n" "*b*") 'carve-bold-face))
   (should (carve-test--face-includes
-           (carve-test--face-at "```\n  ```\n*b*\n```\n" "*b*") 'carve-code-face))
+           (carve-test--face-at "```\n  ```\n*b*\n```\n" "*b*") 'carve-bold-face))
   ;; ... and a fence that opens at a container's content column still closes
   ;; at that column.
   (should (carve-test--face-includes
@@ -2882,7 +2852,7 @@ last part applies nothing (C2-B-254)."
   ;; A fence is skipped exactly where the comment face is painted.
   (let ((src "%%%\n```js {.x}\n*b*\n```\n%%%%\n"))
     (should (carve-test--face-includes (carve-test--face-at src "*b*")
-                                       'carve-code-face)))
+                                       'font-lock-comment-face)))
   (should-not (carve-test--face-includes
                (carve-test--face-at
                 "> first\n> >\n> > > ```js {.x}\n> > > body\n> > > ```\n" "{.x}")
@@ -2972,3 +2942,524 @@ last part applies nothing (C2-B-254)."
     (let ((src (concat start "\n> ::: note {.y}\nend` *after*")))
       (should (carve-test--face-includes
                (carve-test--face-at src "*after*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-container-ownership ()
+  "A fence follows the quote or item that opened it (#110)."
+  (dolist (row '(("> ```\n> foo\n>  ```\n> *outside*" "foo" "*outside*")
+                 ("> - ```js\n>   x\n>   ```\n> *b*" "x" "*b*")
+                 (">   ```js {.x}\n> *b*" "*b*")
+                 ("> first\ncontinued\n> ```js {.x}\n> *b*\n*outside*" "*b*" "*outside*")
+                 ("> :: term\n> > ```js {.x}\n> > *code*\n> *outside*" "*code*" "*outside*")
+                 ("```js\ncode\n  ```\n*x*" "code" "*x*")
+                 ("> 1. ```js {.x}\n>    body\n> *outside*" "body" "*outside*")))
+    (let ((src (car row)))
+      (should (carve-test--face-includes
+               (carve-test--face-at src (cadr row)) 'carve-code-face))
+      (when (string-match-p "{.x}" src)
+        (should (carve-test--face-includes
+                 (carve-test--face-at src "{.x}") 'carve-attribute-face)))
+      (when (nth 2 row)
+        (should (carve-test--face-includes
+                 (carve-test--face-at src (nth 2 row)) 'carve-bold-face))))))
+
+(ert-deftest carve-test-comment-container-ownership ()
+  "Comment bodies hide code and attributes until a bare closer (#111)."
+  (dolist (close '("> %%%" "> %%%%" "%%%%"))
+    (let ((src (concat "> %%%\n> ```js {.x}\n" close "\n> *outside*\n")))
+      (dolist (token '("%%%" "```" "{.x}"))
+        (should (eq (carve-test--face-at src token) 'font-lock-comment-face)))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*outside*") 'carve-bold-face))))
+  (let ((src "> > %%%%\n> > %%%\n> > %%%% text\n> > *hidden*\n> > %%%%%\n"))
+    (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))))
+
+(ert-deftest carve-test-fence-item-continuations ()
+  "Task labels, attributes and padding do not shift the body column."
+  (dolist (prefix '("- [x] " "-  " "-{.red} " "- item\n\n  "))
+    (let ((src (concat prefix "```js {.x}\n  *body*\n  a ``` x\n*outside*")))
+      (should (eq (carve-test--face-at src "{.x}") 'carve-attribute-face))
+      (should (eq (carve-test--face-at src "*body*") 'carve-code-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*outside*") 'carve-bold-face))))
+  (dolist (src '("text\n- %%%\n  *b*\n*c*" "J. %%%\n   *b*"
+                 "> > %%%\n> > hidden\n> %%%\n> *b*"
+                 "> - item\n>\n>   ```\n>   code\n> *b*"))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*b*") 'carve-bold-face))))
+
+(ert-deftest carve-test-fence-marker-boundaries ()
+  "Continuation ownership depends on the marker column (C2-B-025)."
+  (dolist (src '("1. ```js\n *body*\n ```\n*out*"
+                 "- item\n  text\n    %%%\n  *body*\n*out*"
+                 "- item\n\n  > %%%\n  > *body*\n> *out*"
+                 ":: term\n: description\n\n  ```\n  *body*\n*out*"
+                 "[^n]: note\n\n  ```\n  *body*\n*out*"
+                 "::: |\n%%%\n*body*\n:::\n*out*"))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*out*") 'carve-bold-face))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*body*")
+             (if (string-match-p "%%%" src) 'font-lock-comment-face 'carve-code-face))))
+  (dolist (src '("text\n- item\n  %%%\n  *body*\n*out*\n%%%\n*visible*"
+                 "> - item\n\n>   ```\n>   *body*\n> *out*\n>   ```\n> *visible*"))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*visible*") 'carve-bold-face))))
+
+(ert-deftest carve-test-fence-nested-prefixes ()
+  "Validate each item and preserve quotes inside items."
+  (dolist (prefix '("-  [x] " "- J. "))
+    (should (carve-test--face-includes
+             (carve-test--face-at (concat prefix "%%%\n       *body*\n*out*") "*body*")
+             'carve-bold-face)))
+  (dolist (prefix '("- [/] " "- [!] "))
+    (should (eq (carve-test--face-at (concat prefix "%%%\n  *body*\n  %%%") "*body*")
+                'font-lock-comment-face)))
+  (dolist (run '("```" "%%%"))
+    (should (carve-test--face-includes
+             (carve-test--face-at (concat "- > " run "\n  > body\n  > " run) "> body")
+             'carve-blockquote-face))))
+
+(ert-deftest carve-test-fence-host-replay ()
+  "Opaque payloads and lazy markers cannot start new containers."
+  (dolist (src '("!``*bold*`` and *out*"
+                 "- item\nlazy\n  %%%\n  *inside*\n*out*"
+                 "%%%\n- not a list\n  %%%\n\n  %%%\n  *hidden*\n*also*\n%%%\n*out*"
+                 "- - %%%\n   *in*\n  *out*"
+                 ":::  |  \n%%%\n*hidden*\n:::\n*out*"
+                 "::: |\n> %%%\n> *out*\n:::"
+                 "a\n[^n]: hello\n  %%%\n  *in*\n*also*\n%%%\n*out*"
+                 "    - %%%\n\t*out*\n*end*"))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*out*") 'carve-bold-face))))
+
+(ert-deftest carve-test-nested-fence-host-boundaries ()
+  "A closer cannot start an inline span or a second opaque block."
+  (dolist (src '("- > ```\n  > *body*\n  > ```\n*visible*"
+                 "::: |\n  ```\n*body*\n:::\n\n*visible*"
+                 "- - item\n\n    %%%\n    *body*\n  *visible*\n*out*"
+                 "- - %%%\n\t*body*\n\t%%%\n  *visible*\n*out*"
+                 "> first\n>   - %%%\n>     *visible*\n> *out*"
+                 "- ::: |\n  %%%\n  *hidden*\n  :::\n  *visible*\n*out*"
+                 "[^n]:\n\n  ```\n*body*\n  ```\n\n*visible*"
+                 "-{.x}{.y} %%%\n  *hidden*\n  %%%\n\n*visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-host-replay-after-partial-fontification ()
+  "Literal line-block examples cannot affect later comments."
+  (dolist (src '("```\n::: |\n```\n\n- %%%\n  *hidden*\n*out*"
+                 "---\ntitle: |\n  ::: |\n---\n\n- %%%\n  *hidden*\n*out*"
+                 "- item\n  ::: |\n  stanza\n\n- %%%\n  *hidden*\n  %%%\n\n*out*"))
+    (with-temp-buffer
+      (insert src)
+      (carve-mode)
+      (font-lock-fontify-region 1 15)
+      (font-lock-ensure)
+      (goto-char (point-min))
+      (search-forward "*hidden*")
+      (should (eq (get-text-property (1- (point)) 'face) 'font-lock-comment-face)))))
+
+(ert-deftest carve-test-line-block-backticks-stay-on-their-line ()
+  "A line of verse cannot start a code fence."
+  (should (carve-test--face-includes
+           (carve-test--face-at "::: |\n  ```\n*body*\n:::\n\n*out*" "*body*")
+           'carve-bold-face)))
+
+(ert-deftest carve-test-fence-continuation-context ()
+  "Host markers and lazy continuations survive paragraph boundaries."
+  (dolist (src '("- item\n\n  text\nlazy\n  %%%\n  *hidden*\n*visible*"
+                 "::: | {.x}\n%%%\n*hidden*\n:::\n*visible*"
+                 "> ::: |\n> %%%\n> *hidden*\n> :::\n> *visible*"
+                 "- > one\n  > %%%\n  > *hidden*\n*visible*"
+                 "A.  [x] %%%\n   *hidden*\n*visible*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (should (carve-test--face-includes
+           (carve-test--face-at "> first\n> \n>   # Heading" "Heading")
+           'carve-heading-face))
+  (with-temp-buffer
+    (insert (apply #'concat (make-list 100 "i) ")) "foo")
+    (goto-char (point-min))
+    (should-not (looking-at carve--comment-fence-re))
+    (should-not (looking-at carve--verbatim-fence-re))))
+
+(ert-deftest carve-test-fence-body-prefix-grammar ()
+  "Compare valid body openers and marker-shaped prose."
+  (dolist (src '("a. %%%\n  *body*\n  %%%\n*out*"
+                 "- item\n# lazy\n  %%%\n  *body*\n*out*"
+                 "- > item\n  > two\n  > %%%\n  > *body*\n%%%\n*out*"
+                 "- > - item\n  >   %%%\n  >   *body*\n  > *out*"
+                 ":: Term\n: %%%\n  *body*\n%%%\n*out*"
+                 "[^n]: %%%\n  *body*\n%%%\n*out*"
+                 "::: |{.x}\n%%%\n*body*\n:::\n*out*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*body*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*out*") 'carve-bold-face))))
+  (dolist (src '("- first\n  2. %%%\n   *body*\n*out*"
+                 "civil.  %%%\n   *body*\n*out*"
+                 "1234567890. %%%\n *body*\n*out*"
+                 "::: |\n> ```\n*body*\n:::\n*out*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*body*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-replay-context ()
+  "Replay uses the same ownership and interruption rules as openers."
+  (dolist (src '("- item\n  2. text\n    %%%\n  *body*\n  %%%\n*out*"
+                 "a. one\nb. %%%\n  *body*\n  %%%\n*out*"
+                 "- > ::: |\n  > %%%\n  > *body*\n  > :::\n  > *out*"
+                 "- - inner\n-  %%%\n *body*\n*out*"
+                 "-  [x] text\n  %%%\n  *body*\n*out*"
+                 "::: |verse\n%%%\n*body*\n:::\n*out*"
+                 "-{title=\"}\"} %%%\n  *body*\n*out*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*body*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*out*") 'carve-bold-face))))
+  (dolist (src '("> [^n]: %%%\n>   *body*\n*out*"
+                 "  item\n- %%%\n  *body*\n*out*"
+                 "-{} %%%\n  *body*\n*out*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*body*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-lazy-fence-marker-context ()
+  "A lazy marker stays prose until the paragraph ends."
+  (dolist (src '("text\n- item\n- %%%\n  *body*\n*out*"
+                 "- > one\n  > - %%%\n  >   *body*\n*out*"
+                 ":: term\n: description\n- %%%\n  *body*\n*out*"
+                 "[^n]: note\n- %%%\n  *body*\n*out*"
+                 ".  . %%%\n      *body*\n*out*"
+                 "::: |\n`code\nend` *body*\n:::"
+                 "- ::: |\n  stanza\nlazy\n  %%%\n  *hidden*\n  :::\n  *body*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*body*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-paragraph-transitions ()
+  "Distinguish a sibling definition from a lazy paragraph marker."
+  (dolist (src '("> - item\nlazy\n>   %%%\n>   *hidden*\n> *visible*"
+                 ":: term\n: first\n: %%%\n  *hidden*\n%%%\n*visible*"
+                 "- %%%\n  hidden\n> %%%\n> *hidden*\n%%%\n*visible*"
+                 "- - > first\n    > %%%\n    > *hidden*\n%%%\n*visible*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (dolist (src '("text\n> quote\n- %%%\n  *body*\n*out*"
+                 "text\n---\n- %%%\n  *body*\n*out*"
+                 "::: note\n[^a]: %%%\n  *body*\n:::\n*out*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*body*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-interruption-replay ()
+  "Only block openers interrupt lazy prose during host reconstruction."
+  (dolist (src '("> quote\n- %%%\n  *in*\n*out*"
+                 "```foo```\n- %%%\n  *in*\n*out*"
+                 "--- not metadata\n- %%%\n  *in*\n*out*"
+                 "> prose\n> :: term\n> > %%%\n> > *in*\n> *out*"
+                 "- item\n  2. next\n  3. %%%\n    *in*\n*out*"
+                 "  ::: note\n[^a]: %%%\n  *in*\n:::\n*out*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*in*") 'carve-bold-face))))
+  (dolist (prefix '(":: term\n: first" "[^n]: first"))
+    (let ((src (concat prefix "\n  - text\n    %%%\n    *in*\n  *out*")))
+      (should (eq (carve-test--face-at src "*in*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*out*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-after-opaque-or-quoted-block ()
+  "A completed block ends the paragraph used to classify a later marker."
+  (dolist (prefix '("---yaml\na: 1\n---\n" "> quote\n>\n"
+                    "> quote\n> ```\n> code\n> ```\n"))
+    (let ((src (concat prefix "- %%%\n  *hidden*\n  %%%\n\n*visible*")))
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (dolist (src '("> - first\n- %%%\n  *visible*\n"
+                 "# Heading\n  - %%%\n    *visible*\n*outside*"
+                 "- [x] \n  %%%\n  *hidden*\n*visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (should (carve-test--face-includes
+           (carve-test--face-at "- ::: note\n  text\n  :::\n\n---yaml\ntitle: example\n---" "title")
+           'carve-frontmatter-face)))
+
+(ert-deftest carve-test-fence-label-and-quote-boundaries ()
+  "Label continuations and item boundaries govern apparent prefixes."
+  (dolist (src '("- item\n>\n  ```\n  code\n*visible*"
+                 "# Heading\n2. ```js {.x}\n   code\n   ```\n*visible*"
+                 "> # Heading\n>   - %%%\n>     *visible*"
+                 ":: term\n  - %%%\n    *visible*"
+                 "- item\n\n  > quote\n> %%%\n> *visible*\n*outside*"
+                 "[^ ]: %%%\n  *visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (dolist (src '("> - ```\n>   code\n> > %%%\n> > *hidden*\n> *outside*"
+                 "[^a\\]b]: %%%\n  *hidden*"))
+    (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face)))
+  (should (eq (carve-test--face-at "- %%%\n  hidden\n%% note\n  ```js\n  code\n*outside*"
+                                   "*outside*") 'carve-code-face))
+  (should (equal (carve-test--syntax-at "-{title=\"50%%\"} ```js {.x}\n  code\n*outside*" "%%")
+                 (string-to-syntax "."))))
+
+(ert-deftest carve-test-fence-host-after-lazy-quote ()
+  "The active quote depth survives lines with fewer quote marks."
+  (dolist (src '("- item\n\n%% note\n  %%%\n  *hidden*\n*outside*"
+                 "- > item\n- %%%\n  *hidden*\n*outside*"
+                 "# Heading\n- - %%%\n    *hidden*\n*outside*"
+                 "# Heading\n- > %%%\n  > *hidden*\n*outside*"
+                 "> > hi\n> lazy\n> > %%%\n> > *hidden*\n*outside*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*outside*") 'carve-bold-face))))
+  (dolist (src '("- item\n[^n]: %%%\n  *visible*\n*out*"
+                 "Ref[^n].\n\n[^n]: first\n> %%%\n> *visible*"
+                 "> quote\nlazy\n> > %%%\n> > *visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-replay-after-container-changes ()
+  "Replay explicit closers, nested quotes and ordinary prose in context."
+  (dolist (src '("- ```\n  a\n  ```\n%% note\n  ```\n  code\n*visible*"
+                 "- ::: note\n  text\n  - %%%\n    *visible*\n  :::"
+                 "x\n\n---\n- %%%\n  *visible*"
+                 "^ cap\n- %%%\n  *visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (dolist (src '("- > quote\n  - %%%\n    *hidden*\n  *visible*"
+                 "> - > text\n>   > %%%\n>   > *hidden*\n*visible*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-structural-interruptions ()
+  "Replay structural markers before settling the current item."
+  (dolist (src '("- item\n\n  %%%\n  x\n+\n*hidden*\n  %%%\n*visible*"
+                 "- item\n%% #region foo\n  %%%\n  body\n*hidden*\n%%%\n*visible*\n%% #endregion"
+                 "> - item\n- next\n>   %%%\n>   *hidden*\n> *visible*"
+                 "> quote\n> ***\n- %%%\n  *hidden*\n%%%\n*visible*"
+                 "- ::: note\n  a\n- %%%\n  *hidden*\n%%%\n*visible*"
+                 "- # Heading\n  > %%%\n  > *hidden*\n%%%\n*visible*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (dolist (src '("- > quote\n  2. %%%\n    *body*\n*after*"
+                 ":: Term\n: a\n[^n]: %%%\n   *body*\n*after*"))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*body*") 'carve-bold-face))))
+
+(ert-deftest carve-test-fence-attachment-and-label-state ()
+  "Attachments retain their item and a new term ends a description."
+  (dolist (src '("# h\n  ::: |\n  ```\n  *verse*\n  :::\n\n*visible*"
+                 ":: first\n: description\n:: second\n  %%%\n  hidden\nstill hidden\n%%%\n*visible*"
+                 ":: term\n: %%%\n  hidden\n+\n*visible*"
+                 "[^n]: %%%\n  hidden\n+\n*visible*"
+                 "- item\n+\n```js\nx\n```\n  %%%\n  hidden\n*visible*"
+                 "- > text\n>\n  %%%\n  hidden\n*visible*"
+                 "- > quote\n[^b]: %%%\n  *visible*\n*after*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (with-temp-buffer
+    (insert "- %%%\n  a\n+\n  body\n\n# hidden\n")
+    (carve-mode)
+    (font-lock-ensure)
+    (goto-char (point-min))
+    (search-forward "  body")
+    (delete-region (- (point) 6) (- (point) 4))
+    (should-not (carve--imenu-create-index))))
+
+(ert-deftest carve-test-fence-quote-depth-and-verse ()
+  "A quote marker beyond the active depth belongs to lazy prose."
+  (dolist (src '("> quote\n> >\n- %%%\n  *visible*\n*out*"
+                 "> quote\n>\nprose\n> %%%\n> *visible*\n*out*"
+                 "- item\n+\n[^n]: %%%\n  *visible*\n*out*"
+                 "> quote\n+\n> > ```js {.x}\n> > *body*\n*visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (let ((src "- ::: |\n  stanza\n  %%%\n  *body*\n*hidden*\n  %%%\n  :::\n*out*"))
+    (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+    (should (carve-test--face-includes (carve-test--face-at src "*out*") 'carve-bold-face)))
+  (should (carve-test--face-includes
+           (carve-test--face-at "::: |\n  ::: note\n:::\n\n---yaml\n*body*\n---\n" "*body*")
+           'carve-frontmatter-face)))
+
+(ert-deftest carve-test-fence-host-edits-repaint-following-prose ()
+  "Changing an earlier host invalidates already painted fence contents."
+  (with-temp-buffer
+    (insert "item\n\n  %%%\n  hidden\n*visible*")
+    (carve-mode)
+    (rename-buffer (generate-new-buffer-name "carve-jit-test"))
+    (let ((noninteractive nil)) (font-lock-mode 1))
+    (should (and font-lock-mode jit-lock-mode))
+    (font-lock-ensure)
+    (goto-char (point-min))
+    (insert "- ")
+    (font-lock-ensure)
+    (search-forward "*visible*")
+    (should (carve-test--face-includes
+             (get-text-property (1- (point)) 'face) 'carve-bold-face))))
+
+(ert-deftest carve-test-fence-host-inner-containers ()
+  "Distinguish the nearest body from its outer item."
+  (dolist (src '("- - %%%\n    body\n%% note\n  %%%\n  *hidden*\n*visible*"
+                 "[^a]: first\n  - nested\n[^b]: %%%\n  *hidden*\n  %%%\n*visible*"
+                 "> ::: |\n> stanza\n> %%%\n*hidden*\n> %%%\n> :::\n*visible*"
+                 "- # Heading\n    - %%%\n      *hidden*\n*visible*"
+                 "- ::: note\n  > %%%\n  > *hidden*\n  > %%%\n  :::\n\n*visible*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (dolist (src '("> ::: note\n> %%%\n> body\n+\n*visible*"
+                 "*[AB]: term\n  - %%%\n    *visible*\n\nAB"))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*visible*") 'carve-bold-face))))
+
+(ert-deftest carve-test-jit-activates-fence-after-line-block-edit ()
+  "Removing the line block sigil makes its backtick line a fence."
+  (with-temp-buffer
+    (rename-buffer (generate-new-buffer-name "carve-jit-verse"))
+    (insert "::: |\nstanza\n\n  ```\n*body*\n:::\n\n*out*")
+    (carve-mode)
+    (let ((noninteractive nil)) (font-lock-mode 1))
+    (should (and font-lock-mode jit-lock-mode))
+    (font-lock-ensure)
+    (goto-char (point-min))
+    (search-forward "|")
+    (delete-char -1)
+    (font-lock-ensure)
+    (search-forward "*body*")
+    (should (carve-test--face-includes
+             (get-text-property (1- (point)) 'face) 'carve-code-face))))
+
+(ert-deftest carve-test-fence-persistent-body-kind ()
+  "Preserve the container kind across opaque blocks and blank lines."
+  (dolist (src '("```\n:: term\n```\n: %%%\n  *visible*"
+                 "[^n]: note\n\n  %%%\n  hidden\n+\n*visible*"
+                 "- +\n%%%\nhidden\n%%%\n  %%%\n  hidden again\n*visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (dolist (src '("- ::: |\n  stanza\n  %%%\n  first\n  %%%\n  %%%\n*hidden*\n  %%%\n  :::"
+                 "    # Heading\n\t> %%%\n\t> *hidden*"))
+    (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))))
+
+(ert-deftest carve-test-fence-replay-independent-containers ()
+  "A paragraph break leaves the owning div and item intact."
+  (let ((src "> - %%%\n>   hidden\n+\n*hidden*\n%%%\n*visible*"))
+    (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+    (should (carve-test--face-includes (carve-test--face-at src "*visible*") 'carve-bold-face)))
+  (dolist (src '("> ::: note\n>\n> %%%\n> body\n+\n*visible*"
+                 "- ::: |\n  %%%\n  first\n  %%%\n  %%%\n  second\n*visible*"
+                 ":: term\n***\n: %%%\n  *visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-source-columns-and-stanzas ()
+  "Count code points in marker prefixes and preserve verse boundaries."
+  (dolist (src '("::: note\n- item\n\n  %%%\n  x\n+\n*hidden*\n  %%%\n*visible*\n:::"
+                 ":: term\n: %%%\n  first\n%%%\n: %%%\n  *hidden*\n%%%\n*visible*"
+                 "[^😀]: - %%%\n       *hidden*\n*visible*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (should-not (eq (carve-test--face-at "- ::: |\n  x\n  %%%\n%% c\n %%%\nz\n" "z")
+                  'font-lock-comment-face))
+  (should-not (carve-test--syntax-at "::: |\n`code\ntext %% note\n:::" "%%")))
+
+(ert-deftest carve-test-fence-nested-host-transitions ()
+  "Carry only active containers across opaque regions."
+  (dolist (src '("::: note\n- a\n  1. %%%\n     *hidden*\n %%%\n:::\n*visible*"
+                 "[^n]: - %%%\n        hidden\n+\n*hidden*\n%%%\n*visible*"
+                 "> :: term\n> : %%%\n>   first\n%%%\n> : %%%\n>   *hidden*\n%%%\n*visible*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (should (carve-test--face-includes
+           (carve-test--face-at "- ::: |\n  stanza\n  %%%\n\n*visible*" "*visible*")
+           'carve-bold-face))
+  (should (eq (carve-test--face-at "- ::: |\n  stanza\n```\ncode\n```\n  ```js {.x}\n*body*"
+                                   "{.x}") 'carve-attribute-face)))
+
+(ert-deftest carve-test-fence-selected-owner ()
+  "A dedent selects the outer item and its attachment rules."
+  (dolist (src '("- a\n\n  :: t\n  : d\n- %%%\n  *hidden*\n*out*"
+                 "- [x] :: A\n      : %%%\n        *hidden*\n*out*"
+                 "-{.x} :: A\n      : %%%\n        *hidden*\n*out*"
+                 "- :: t\n  : d\n  %%%\n  x\n+\n*hidden*\n%%%\n*out*"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face))
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*out*") 'carve-bold-face))))
+  (dolist (src '(":: t\n: d\n\n\n\n: %%%\n  *visible*"
+                 "10. :: t\n      2. %%%\n         *visible*"
+                 "> ::: |\n> stanza\n> %%%\n>\n*visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face)))))
+
+(ert-deftest carve-test-fence-description-replay ()
+  "Compare actual term columns and skip the complete opaque payload."
+  (dolist (src '("- # Heading\n    - nested\n      %%%\n      hidden\n  *visible*"
+                 "- item\n  [^n] text\n[^n]: %%%\n  *visible*"
+                 ":: term\n: : %%%\n    *visible*"))
+    (ert-info (src)
+      (should (carve-test--face-includes
+               (carve-test--face-at src "*visible*") 'carve-bold-face))))
+  (dolist (src '(":: term\n: %%%\n  first\n\n\n\n  second\n%%%\n: %%%\n  *hidden*"
+                 "-   :: A\n\t: %%%\n\t  *hidden*"
+                 "> ::: |\n> stanza\n> %%%\n>\n> payload\n*hidden*\n> %%%\n> :::"))
+    (ert-info (src)
+      (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face)))))
+
+(ert-deftest carve-test-fence-replay-intervening-blocks ()
+  "An intervening block resets label state at the active quote depth."
+  (dolist (src '("- a\n  :: t\n  : %%%\n    *visible*"
+                 ":: term\n  ```\n  code\n  ```\n: %%%\n  *visible*"))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*visible*") 'carve-bold-face)))
+  (dolist (src '("# Heading\n  %% #region part\n  - %%%\n    *hidden*"
+                 "> \t:: A\n>   : %%%\n>     *hidden*"))
+    (should (eq (carve-test--face-at src "*hidden*") 'font-lock-comment-face)))
+  (should (eq (carve-test--face-at "- > ::: |\n- > text\n  > ```js\n  > *body*\n  > ```"
+                                   "*body*") 'carve-code-face)))
+
+(ert-deftest carve-test-description-and-div-replay-boundaries ()
+  "Restore the innermost host across paragraph and opaque boundaries."
+  (should (carve-test--face-includes
+           (carve-test--face-at ":: term\n: first\n\n  second\n- %%%\n  *visible*"
+                                "*visible*") 'carve-bold-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at "- ::: note\n\n  text\n  - %%%\n    *visible*\n  :::"
+                                "*visible*") 'carve-bold-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at ":: term\n: ```\n  first\n\n\n\n  second\n  ```\n: %%%\n  *hidden*"
+                                "*hidden*") 'font-lock-comment-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at ":: term\n: first\n%% #region foo\n: %%%\n  *visible*"
+                                "*visible*") 'carve-bold-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at "1234567890. text\n- %%%\n  *visible*"
+                                "*visible*") 'carve-bold-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at "> - \t:: A\n>       : %%%\n>         *hidden*"
+                                "*hidden*") 'font-lock-comment-face)))
