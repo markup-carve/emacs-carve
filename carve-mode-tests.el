@@ -2986,3 +2986,35 @@ last part applies nothing (C2-B-254)."
                  "> - item\n>\n>   ```\n>   code\n> *b*"))
     (should (carve-test--face-includes
              (carve-test--face-at src "*b*") 'carve-bold-face))))
+
+(ert-deftest carve-test-fence-marker-boundaries ()
+  "Continuation ownership depends on the marker column (C2-B-025)."
+  (dolist (src '("1. ```js\n *body*\n ```\n*out*"
+                 "- item\n  text\n    %%%\n  *body*\n*out*"
+                 "- item\n\n  > %%%\n  > *body*\n> *out*"
+                 ":: term\n: description\n\n  ```\n  *body*\n*out*"
+                 "[^n]: note\n\n  ```\n  *body*\n*out*"
+                 "::: |\n%%%\n*body*\n:::\n*out*"))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*out*") 'carve-bold-face))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*body*")
+             (if (string-match-p "%%%" src) 'font-lock-comment-face 'carve-code-face))))
+  (dolist (src '("text\n- item\n  %%%\n  *body*\n*out*\n%%%\n*visible*"
+                 "> - item\n\n>   ```\n>   *body*\n> *out*\n>   ```\n> *visible*"))
+    (should (carve-test--face-includes
+             (carve-test--face-at src "*visible*") 'carve-bold-face))))
+
+(ert-deftest carve-test-fence-nested-prefixes ()
+  "Validate each item and preserve quotes inside items."
+  (dolist (prefix '("-  [x] " "- J. "))
+    (should (carve-test--face-includes
+             (carve-test--face-at (concat prefix "%%%\n       *body*\n*out*") "*body*")
+             'carve-bold-face)))
+  (dolist (prefix '("- [/] " "- [!] "))
+    (should (eq (carve-test--face-at (concat prefix "%%%\n  *body*\n  %%%") "*body*")
+                'font-lock-comment-face)))
+  (dolist (run '("```" "%%%"))
+    (should (carve-test--face-includes
+             (carve-test--face-at (concat "- > " run "\n  > body\n  > " run) "> body")
+             'carve-blockquote-face))))

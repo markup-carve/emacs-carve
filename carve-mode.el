@@ -322,7 +322,7 @@ the author did not type."
 
 (defconst carve--fence-item-re
   (rx (regexp carve--list-marker-re) " "
-      (opt (zero-or-more " ") "[" (in ?\s ?x ?X ?_ ?- ?> ??) "]" " "))
+      (opt "[" (in ?\s ?x ?X ?_ ?/ ?! ?- ?> ??) "]" " "))
   "A candidate item prefix including an optional task marker.")
 
 (defconst carve--fence-prefix-re
@@ -1005,58 +1005,84 @@ term), is left alone.  A quoted paragraph is filled behind its markers."
       (group (not (in " \t\n")) (zero-or-more not-newline)) line-end)
   "Match a heading line: `=' or `#' markers (C2-B-151, C2-B-152).")
 
-(defun carve--item-width ()
-  "Return the structural marker width including its required separator."
-  (save-excursion
-    (let ((beg (point)))
-      (skip-chars-forward "^ {\t\n")
-      (+ (- (point) beg)
-         (if (and (eq (char-before) ?.) (looking-back "[a-zA-Z]\\." beg)) 2 1)))))
+(defvar-local carve--host-cache nil
+  "Continuation columns and line block width by prefix and line.")
+(defvar-local carve--host-tick nil
+  "Character modification tick for the host cache.")
 
-(defun carve--enclosing-item (host indent)
-  "Find a preceding item in HOST that can own a line at INDENT."
+(defun carve--body-marker-p ()
+  "Whether point starts a body whose continuation must be indented."
+  (or (and (looking-at carve--marker-line-re)
+           (not (carve--in-paragraph-p)))
+      (and (looking-at ": ") (carve--description-line-p))
+      (looking-at (rx "[^" (+ (not (in "]\n"))) "]:"))))
+
+(defun carve--next-host-state (host state)
+  "Read one line under HOST given prior STATE (line block width and columns)."
+  (when (carve--enter-host host)
+    (let ((base (current-column)))
+      (skip-chars-forward " \t")
+      (cond
+       ((eolp) state)
+       ((car state)
+        (if (looking-at (rx (group (+ ":")) (* (in " \t")) line-end))
+            (if (>= (length (match-string 1)) (car state))
+                (cons nil (cdr state)) state)
+          state))
+       (t
+        (let* ((pad (- (current-column) base))
+               (columns (seq-drop-while (lambda (n) (> n pad)) (cdr state)))
+               (width (and (looking-at (rx (group (>= 3 ?:)) " |" line-end))
+                           (length (match-string 1)))))
+          (when (carve--body-marker-p) (push (1+ pad) columns))
+          (cons width columns)))))))
+
+(defun carve--prior-host-state (host)
+  "Return the state before this line under HOST, reusing earlier lines."
+  (unless (equal carve--host-tick (buffer-chars-modified-tick))
+    (setq carve--host-cache (make-hash-table :test 'equal)
+          carve--host-tick (buffer-chars-modified-tick)))
   (save-excursion
-    (catch 'width
-      (while (zerop (forward-line -1))
-        (unless (or (looking-at carve--blank-line-re) (carve--enter-host host))
-          (throw 'width nil))
-        (let ((base (current-column)))
-          (skip-chars-forward " \t")
-          (unless (eolp)
-            (let ((pad (- (current-column) base)))
-              (when (< pad indent)
-                (throw 'width
-                       (when (looking-at carve--marker-line-re)
-                         (let ((width (+ pad (carve--item-width))))
-                           (and (<= width indent) width)))))))))
-      nil)))
+    (beginning-of-line)
+    (let (lines state)
+      (while (and (not (setq state (gethash (cons (point) host) carve--host-cache)))
+                  (zerop (forward-line -1)))
+        (push (point) lines))
+      (dolist (pos lines)
+        (goto-char pos)
+        (setq state (or (carve--next-host-state host state) '(nil)))
+        (forward-line 1)
+        (puthash (cons (point) host) state carve--host-cache))
+      state)))
 
 (defun carve--fence-host (opener)
-  "Return the continuation requirements before OPENER, outermost first.
-Each quote needs its marker and each item needs its content column,
-measured from the preceding marker."
+  "Return quote markers and minimum continuation columns before OPENER."
   (save-excursion
     (goto-char opener)
     (beginning-of-line)
     (let (host (base 0))
       (while (< (point) opener)
         (skip-chars-forward " \t" opener)
-        (cond
-         ((looking-at "> ")
-          (forward-char 2)
-          (push 'quote host))
-         ((looking-at carve--fence-item-re)
-          (let ((end (match-end 0)))
-            (push (+ (- (current-column) base) (carve--item-width)) host)
-            (goto-char end)))
-         (t
-          (let* ((indent (- (current-column) base))
-                 (item (and (>= indent 2)
-                            (carve--enclosing-item (reverse host) indent))))
-            (when item (push item host)))
-          (goto-char opener)))
+        (let* ((pad (- (current-column) base))
+               (item (and (> pad 0)
+                          (seq-find (lambda (n) (<= n pad))
+                                    (cdr (carve--prior-host-state (reverse host)))))))
+          (when item (push item host))
+          (cond
+           ((looking-at "> ")
+            (forward-char 2)
+            (push 'quote host))
+           ((looking-at carve--fence-item-re)
+            (push (- (1+ pad) (or item 0)) host)
+            (goto-char (match-end 0)))
+           (t (goto-char opener))))
         (setq base (current-column)))
       (nreverse host))))
+
+(defun carve--fence-quote-depth (opener)
+  "Count quotes around OPENER, including those following item markers."
+  (save-match-data
+    (seq-count (lambda (part) (eq part 'quote)) (carve--fence-host opener))))
 
 (defun carve--enter-host (host &optional closer)
   "Advance past HOST on this line and return non-nil if it owns the line.
@@ -1083,13 +1109,18 @@ A container end acts as an empty closer on the last owned line."
     (save-excursion
       (goto-char opener)
       (forward-line 1)
-      (let ((host (carve--fence-host opener))
-            (comment (eq (aref run 0) ?%))
-            (bare (concat "[ \t]*" run (substring run 0 1) "*[ \t]*$")))
+      (let* ((host (carve--fence-host opener))
+             (comment (eq (aref run 0) ?%))
+             (width (and comment (save-excursion
+                                   (goto-char opener)
+                                   (car (carve--prior-host-state host)))))
+             (boundary (and width (concat "[ \t]*" (make-string width ?:) ":*[ \t]*$")))
+             (bare (concat "[ \t]*" run (substring run 0 1) "*[ \t]*$")))
         (catch 'end
           (while (not (eobp))
             (let ((start (point)))
-              (unless (carve--enter-host host (and comment bare))
+              (when (or (not (carve--enter-host host (and comment bare)))
+                        (and boundary (looking-at boundary)))
                 (throw 'end (cons (1- start) (1- start))))
               (when (looking-at bare)
                 (throw 'end (cons (point) (line-end-position)))))
@@ -1183,9 +1214,7 @@ ending the opener (each empty when there is none)."
           ;; markers; the body's code face keeps them.
           (carve--paint-quote-markers (min (1+ opener-end) closer-beg)
                                       closer-beg
-                                      (save-excursion
-                                        (goto-char opener-beg)
-                                        (carve--quote-depth)))
+                                      (carve--fence-quote-depth opener-beg))
           (goto-char closer-end)
           (throw 'done t))))
     nil))
@@ -1305,8 +1334,7 @@ returns nil, so font-lock itself applies nothing."
              (match-beginning 2)
              (< (match-beginning 2) (match-end 2))
              ;; A quoted body holds the quote markers, which are no code.
-             (zerop (save-excursion (goto-char (match-beginning 1))
-                                    (carve--quote-depth))))
+             (zerop (carve--fence-quote-depth (match-beginning 1))))
     (save-match-data
       (let* ((beg (match-beginning 2))
              (end (match-end 2))
@@ -1358,7 +1386,7 @@ returns nil, so font-lock itself applies nothing."
             ;; Replace the syntax table's line-comment delimiter faces too.
             (put-text-property beg end 'face 'font-lock-comment-face)
             (carve--paint-quote-markers (min end (1+ (line-end-position)))
-                                        end (carve--quote-depth))
+                                        end (carve--fence-quote-depth beg))
             (goto-char end)
             (set-match-data (list beg end))
             (throw 'found t)))))
@@ -3159,11 +3187,19 @@ can reach."
   "Reject lazy item markers and initials before a candidate fence."
   (save-excursion
     (beginning-of-line)
-    (when (looking-at carve--quote-prefix-re) (goto-char (match-end 0)))
-    (skip-chars-forward " \t")
-    (or (not (looking-at carve--fence-item-re))
-        (and (looking-at carve--marker-line-re)
-             (not (carve--in-paragraph-p))))))
+    (catch 'invalid
+      (let (item)
+        (while (progn (skip-chars-forward " \t")
+                      (looking-at (rx (or "> " (regexp carve--fence-item-re)))))
+          (let ((end (match-end 0)))
+            (unless (eq (char-after) ?>)
+              (when (or (not (looking-at carve--marker-line-re))
+                        (looking-at "\\. \\. ")
+                        (and (not item) (carve--in-paragraph-p)))
+                (throw 'invalid nil))
+              (setq item t))
+            (goto-char end))))
+      t)))
 
 (defun carve--active-prefix-p ()
   "Return non-nil if the quote markers here belong to containers."
