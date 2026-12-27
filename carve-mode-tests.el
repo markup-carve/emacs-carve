@@ -2671,6 +2671,12 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
        '(("Read {% ` %} %% note\nKeep `this` visible.\n" "Read" 1
           "Read {% ` %} %% note\nKeep `this` visible.\n")
          ("= Heading\n> first\n> second\n" "first" 1 "= Heading\n> first second\n")
+         ("= Heading\n  > first\n  > second\n" "first" 1
+          "= Heading\n  > first\n  > second\n")
+         ("Read {#x {% #} %% hi\nKeep `%}` visible.\n" "Read" 1
+          "Read {#x {% #} %% hi\nKeep `%}` visible.\n")
+         ("Read {# test {% #} %% hi\nKeep `%}` visible.\n" "Read" 1
+          "Read {# test {% #} %% hi\nKeep `%}` visible.\n")
          ("Read `abc   def` here\nnow\n" "bc" 8 "Read `abc   def` here now\n")))
     (with-temp-buffer
       (insert text)
