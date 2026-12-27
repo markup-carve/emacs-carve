@@ -25,8 +25,8 @@ Read [Djot](https://djot.net "The spec") for details, and the
 Autolink <https://example.com> and email <hello@example.com>.
 Cross-reference: see </#Inline>. An image with a caption:
 
-![Apollo 11](apollo.jpg)
-^ Figure 1: First moon landing
+![A crescent moon](sample.svg)
+^ Figure 1: The moon, a few days old
 
 [intro]: https://example.com/intro "Introduction"
 
