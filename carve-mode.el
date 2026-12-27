@@ -1127,26 +1127,42 @@ With MARKERS non-nil move behind the item markers as well."
   (skip-chars-forward " \t"))
 
 (defvar-local carve--table-continuation-cache nil
-  "The last continuation row found, as (TICK . LINE-START).")
+  "The `+\\=' rows looked at so far, as (TICK . TABLE of line start to flag).")
 
 (defun carve--table-continuation-p ()
-  "Non-nil when the line at point is a table continuation row (C2-B-175)."
+  "Non-nil when the line at point is a table continuation row (C2-B-175).
+Comment lines may stand between it and the table."
   (save-excursion
     (let ((row (rx "+" (zero-or-more not-newline) "|" (zero-or-more (in " \t"))
                    line-end))
           (tick (buffer-chars-modified-tick))
-          (start (line-beginning-position))
-          found)
+          (depth (carve--quote-depth))
+          (known 'none)
+          lines)
+      (unless (eq tick (car carve--table-continuation-cache))
+        (setq carve--table-continuation-cache (cons tick (make-hash-table))))
       (carve--fill-content)
       (when (looking-at row)
-        (while (and (not found) (looking-at row) (zerop (forward-line -1)))
-          (setq found (or (equal carve--table-continuation-cache (cons tick (point)))
-                          (save-excursion (carve--fill-content t)
-                                          (looking-at carve--table-row-re))))
-          (carve--fill-content)))
-      (when found
-        (setq carve--table-continuation-cache (cons tick start)))
-      found)))
+        (while (eq known 'none)
+          (let ((start (line-beginning-position)))
+            (cond
+             ((/= depth (carve--quote-depth)) (setq known nil))
+             ((looking-at row)
+              (setq known (gethash start (cdr carve--table-continuation-cache)
+                                   'none))
+              (push start lines))
+             ((looking-at "%%\\(?:[^%]\\|$\\)"))
+             (t (carve--fill-content t)
+                (setq known (and (eq (char-after) ?|)
+                                 (carve--table-row-end)
+                                 t))))
+            (when (eq known 'none)
+              (if (zerop (forward-line -1))
+                  (carve--fill-content)
+                (setq known nil)))))
+        (dolist (line lines)
+          (puthash line known (cdr carve--table-continuation-cache)))
+        known))))
 
 (defun carve--heading-text-p ()
   "Non-nil when the line at point opens or continues a heading.
@@ -2385,16 +2401,21 @@ renders nothing came back bold."
       (group (in "|+")))
   "The start of a table row or a continuation row, after its quote markers.")
 
-(defconst carve--table-cell-re
-  (rx (opt "{" (zero-or-more (not (in "{}\n"))) "}")
-      (zero-or-more (in " \t")) (group (in "<^")) (zero-or-more (in " \t")) "|")
-  "A cell that holds nothing but a span marker, after its pipe.")
-
 (defconst carve--table-alignment-re
   (rx "{" (or (seq (in "<>~") (opt (in "^~v"))) (seq "?" (in "^~v")))
       (opt " " (zero-or-more (not (in "{}|\n"))))
       "}")
   "A brace block that starts with a cell alignment.")
+
+(defconst carve--table-cell-blocks-re
+  (rx (zero-or-more (or (regexp carve--marker-attribute-re)
+                        (regexp carve--table-alignment-re)))
+      (zero-or-more (in " \t")))
+  "The attribute and alignment blocks at the start of a cell.")
+
+(defconst carve--table-cell-re
+  (concat carve--table-cell-blocks-re "\\([<^]\\)[ \t]*|")
+  "A cell that holds nothing but a span marker, after its pipe.")
 
 (defun carve--table-next-pipe (limit)
   "Move past the next pipe before LIMIT that ends a cell; nil when none is left.
@@ -2458,7 +2479,9 @@ Group 1 is the `+\\=' of a continuation row, group 2 runs to the last pipe."
 A `<\\=' merges with the cell on its left, unless that one has merged with the
 cell above it, and a `^\\=' merges with the one above."
   (save-excursion
-    (let ((raised (looking-back "[|}=][ \t]*\\^[ \t]*|=?" (line-beginning-position))))
+    (let ((raised (looking-back (concat "|=?" carve--table-cell-blocks-re
+                                        "\\^[ \t]*|=?")
+                                (line-beginning-position))))
       (beginning-of-line)
       (and (looking-at carve--table-line-re)
            (eq (char-after (match-beginning 1)) ?|)
@@ -2467,13 +2490,21 @@ cell above it, and a `^\\=' merges with the one above."
                     (not (and raised (carve--table-row-above-p))))
              (carve--table-row-above-p))))))
 
+(defun carve--table-more-cells-p ()
+  "Non-nil when the table row at point is a continuation row."
+  (save-excursion
+    (beginning-of-line)
+    (and (looking-at carve--table-line-re)
+         (eq (char-after (match-beginning 1)) ?+))))
+
 (defun carve--fontify-table-mark (limit)
   "Search for the next cell pipe of a table row between point and LIMIT.
 Group 1 is the pipe with its header mark and alignment, group 2 a lone span
 marker in the cell it opens."
   (when (carve--table-next-pipe limit)
     (let ((beg (1- (point))) span)
-      (when (< (point) limit)
+      (when (and (< (point) limit)
+                 (not (carve--table-more-cells-p)))
         (when (looking-at "=[ \t|<>?{~]")
           (forward-char 1))
         (when (and (looking-at carve--table-cell-re)
@@ -4408,6 +4439,9 @@ where the closer of a backtick run may be."
                  (cond
                   (region (car region))
                   (t
+                   ;; An edit that makes a row ends the prose above it.
+                   (when (and (not (bobp)) (carve--table-row-p))
+                     (forward-line -1))
                    (while (and (not (bobp))
                                (not (looking-at carve--blank-line-re))
                                (not (carve--table-row-p)))

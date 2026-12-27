@@ -532,7 +532,10 @@ marker - and a tab does not separate (markup-carve/carve#525)."
                   ("| a |\n\n| ^ |\n" . "||||") ("> | a |\n| ^ |\n" . "||||")
                   ("| a | < b |\n| ^ c |\n" . "|||||")
                   ("| a | b |\n| ^ | < |\n" . "||||^||")
-                  ("| a |\n+ ^ |\n" . "||+|")))
+                  ("| a |\n+ ^ |\n" . "||+|")
+                  ("| C |{# hello #} < |\n" . "|||")
+                  ("| C |{.r}{.s}< |\n" . "||<|")
+                  ("| A | B |\n| a= ^ | < |\n" . "|||||<|")))
     (should (equal (carve-test--text-with-face (car case) 'carve-table-face)
                    (cdr case)))))
 
@@ -540,7 +543,43 @@ marker - and a tab does not separate (markup-carve/carve#525)."
   (should (equal (carve-test--text-with-face "text\n+ a | b |\n" 'carve-table-face) ""))
   (should (equal (carve-test--text-with-face "| a | b |\n+ c | d |\n+ e |\n"
                                              'carve-table-face)
-                 "|||+||+|")))
+                 "|||+||+|"))
+  (dolist (case '(("| a \\|\n+ b |\n" . "") ("| A |\n> + B |\n" . "||")
+                  ("| A |\n%% note\n+ B |\n" . "||+|")
+                  ("| A |\n\n+ B |\n" . "||")
+                  ("| x | y |\n+ a |= b |\n" . "|||+||")
+                  ("| x | y |\n+ a |{>} b |\n" . "|||+||")))
+    (should (equal (carve-test--text-with-face (car case) 'carve-table-face)
+                   (cdr case)))))
+
+(ert-deftest carve-test-table-continuations-are-looked-up-once ()
+  "Lines that only look like continuation rows do not reread each other."
+  (with-temp-buffer
+    (dotimes (_ 200) (insert "+ a |\n"))
+    (carve-mode)
+    (let ((calls 0)
+          (depth (symbol-function 'carve--quote-depth)))
+      (cl-letf (((symbol-function 'carve--quote-depth)
+                 (lambda () (setq calls (1+ calls)) (funcall depth))))
+        (goto-char (point-min))
+        (while (not (eobp))
+          (should-not (carve--table-continuation-p))
+          (forward-line 1)))
+      (should (< calls 1000)))))
+
+(ert-deftest carve-test-new-table-row-frees-the-prose-above ()
+  (with-temp-buffer
+    (insert "a `x %% y\n| abc\nend` z\n")
+    (carve-mode)
+    (font-lock-ensure)
+    (syntax-ppss (point-max))
+    (goto-char (point-min))
+    (search-forward "abc")
+    (insert " |")
+    (syntax-ppss (point-max))
+    (goto-char (point-min))
+    (search-forward "y")
+    (should (nth 4 (syntax-ppss)))))
 
 (ert-deftest carve-test-footnote-ref ()
   "A `[^id]' footnote reference is fontified."
