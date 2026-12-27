@@ -555,6 +555,7 @@ marker - and a tab does not separate (markup-carve/carve#525)."
                   ("- - > | A |\n > + C |\n" . "")
                   ("  - | A |\n\t+ B |\n" . "+|")
                   ("-{title=\"a > b\"} | A |\n  + B |\n" . "+|")
+                  ("> | A |\n%% note\n> + B |\n" . "||+|")
                   ("| A |\n\n+ B |\n" . "||")
                   ("| x | y |\n+ a |= b |\n" . "|||+||")
                   ("| x | y |\n+ a |{>} b |\n" . "|||+||")))

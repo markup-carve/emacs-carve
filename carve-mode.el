@@ -1159,7 +1159,9 @@ Comment lines may stand between it and the table."
               (setq known (and (eq (char-after) ?|)
                                (carve--table-row-end)
                                (list (carve--fence-host (point))))))
-             ((/= depth (carve--quote-depth)) (setq known nil))
+             ;; A comment may stand outside the quote.
+             ((funcall (if note #'< #'/=) depth (carve--quote-depth))
+              (setq known nil))
              (more
               (setq known (gethash start (cdr carve--table-continuation-cache)
                                    'none))
@@ -2450,9 +2452,7 @@ An escaped pipe and a pipe in a backtick run are cell content."
     (while (re-search-forward "[\\`|]" limit t)
       (pcase (char-before)
         (?| (throw 'pipe (point)))
-        (?\\ (unless (zerop (skip-chars-forward "`" limit))
-               (backward-char 1))
-             (when (< (point) limit) (forward-char 1)))
+        (?\\ (when (< (point) limit) (forward-char 1)))
         (_ (let* ((len (1+ (skip-chars-forward "`" limit)))
                   (close (carve--closing-backtick-run (point) limit len)))
              (when close (goto-char (+ close len)))))))
