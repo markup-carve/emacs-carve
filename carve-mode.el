@@ -1127,7 +1127,8 @@ With MARKERS non-nil move behind the item markers as well."
   (skip-chars-forward " \t"))
 
 (defvar-local carve--table-continuation-cache nil
-  "The `+\\=' rows looked at so far, as (TICK . TABLE of line start to flag).")
+  "The `+\\=' rows looked at so far, as (TICK . TABLE).
+TABLE maps a line start to (HOST) of the first table row, or to nil.")
 
 (defun carve--table-continuation-p ()
   "Non-nil when the line at point is a table continuation row (C2-B-175).
@@ -1152,24 +1153,29 @@ Comment lines may stand between it and the table."
               ;; The first row may follow the marker of its item.
               (carve--fill-content t)
               (setq known (and (eq (char-after) ?|)
-                               (= depth (how-many ">[ \t]" start (point)))
                                (carve--table-row-end)
-                               t)))
+                               (list (carve--fence-host (point))))))
              ((/= depth (carve--quote-depth)) (setq known nil))
              (more
               (setq known (gethash start (cdr carve--table-continuation-cache)
                                    'none))
-              (push start lines)
-              (and (eq known 'none)
-                   (not (carve--table-closing-pipe "[ \t]*$"))
-                   (setq known nil))))
+              (when (eq known 'none)
+                (push start lines)
+                (unless (carve--table-closing-pipe "[ \t]*$")
+                  (setq known nil)))))
             (when (eq known 'none)
               (if (zerop (forward-line -1))
                   (carve--fill-content)
                 (setq known nil)))))
+        ;; From the row down: a line that leaves its container ends the table.
         (dolist (line lines)
+          (goto-char line)
+          (setq known (and known
+                           (carve--enter-host (car known))
+                           (looking-at "[ \t]*\\+")
+                           known))
           (puthash line known (cdr carve--table-continuation-cache)))
-        known))))
+        (and known t)))))
 
 (defun carve--heading-text-p ()
   "Non-nil when the line at point opens or continues a heading.
@@ -2409,9 +2415,13 @@ renders nothing came back bold."
   "The start of a table row or a continuation row, after its quote markers.")
 
 (defconst carve--table-alignment-re
-  (rx "{" (or (seq (in "<>~") (opt (in "^~v"))) (seq "?" (in "^~v")))
-      (opt (in " .#") (zero-or-more (not (in "{}|\n"))))
-      "}")
+  (rx-to-string
+   `(seq "{" (or (seq (in "<>~") (opt (in "^~v"))) (seq "?" (in "^~v")))
+         (zero-or-more " ")
+         (opt ,carve--attribute-item-rx
+              (zero-or-more (one-or-more " ") ,carve--attribute-item-rx)
+              (zero-or-more " "))
+         "}"))
   "A brace block that starts with a cell alignment.")
 
 (defconst carve--table-cell-blocks-re
