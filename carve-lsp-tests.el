@@ -188,6 +188,7 @@ find-references to one folder, which is the failure this resolves."
 ;; options, and carve-lsp drops its settings when that has no `carve' section.
 (ert-deftest carve-lsp-settings-are-in-the-eglot-workspace-configuration ()
   (skip-unless (require 'eglot nil t))
+  (skip-unless (fboundp 'eglot--workspace-configuration-plist))
   (let ((carve-lsp-settings '((severities . ((bare-html-tag . "off"))))))
     (dolist (case `((nil . (:carve ,carve-lsp-settings))
                     ((:other (:a 1)) . (:carve ,carve-lsp-settings :other (:a 1)))
@@ -210,6 +211,7 @@ find-references to one folder, which is the failure this resolves."
 
 (ert-deftest carve-lsp-setup-again-keeps-a-wrapped-workspace-configuration ()
   (skip-unless (require 'eglot nil t))
+  (skip-unless (fboundp 'eglot--workspace-configuration-plist))
   (let ((carve-lsp-settings '((formatter . "carve"))))
     (carve-lsp-test--with-configuration '(:other 1)
       (carve-lsp-setup)
