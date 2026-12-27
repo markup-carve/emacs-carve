@@ -2491,7 +2491,7 @@ marker in the cell it opens."
 (defun carve--link-tail-end (pos limit)
   "Return the end of a `(dest)\\=' or `(dest \"title\")\\=' tail at POS, or nil.
 Do not look past LIMIT.  Parentheses balance to any depth;
-`\\\\(\\=', `\\\\)\\=' and `\\=' are the only destination escapes, and a
+`\\\\(\\=', `\\\\)\\=' and `\\\\\\\\\\=' are the only destination escapes, and a
 title is one space away."
   (save-excursion
     (goto-char pos)
