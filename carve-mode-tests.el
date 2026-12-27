@@ -2258,6 +2258,76 @@ BODY is called with a fresh temporary directory."
             (kill-buffer buf))))
       (delete-directory dir t))))
 
+(defun carve-test--preview (text &optional file command)
+  "Preview TEXT in a buffer visiting FILE, with COMMAND as local `carve-command'.
+Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)."
+  (let ((display-buffer-overriding-action '(display-buffer-no-window)))
+    (with-temp-buffer
+      (insert text)
+      (carve-mode)
+      (when command (setq-local carve-command command))
+      (setq buffer-file-name file)
+      (unwind-protect (carve-preview-buffer)
+        (setq buffer-file-name nil))))
+  (cl-flet ((contents (name) (with-current-buffer name (buffer-string))))
+    (cons (contents "*Carve Output*") (contents "*Carve Diagnostics*"))))
+
+(ert-deftest carve-test-cli-commands-use-the-buffer-local-command ()
+  (carve-test--with-stub-cli
+   "echo local"
+   (lambda (dir)
+     (let ((stub carve-command)
+           (carve-command (expand-file-name "no-such-carve" dir))
+           (src (expand-file-name "doc.md" dir)))
+       (should (equal (car (carve-test--preview "x\n" nil stub)) "local\n"))
+       (write-region "x\n" nil src)
+       (with-temp-buffer
+         (setq-local carve-command stub)
+         (carve-import-file src))
+       (should (equal (with-temp-buffer
+                        (insert-file-contents (concat dir "doc.crv"))
+                        (buffer-string))
+                      "local\n"))))))
+
+(ert-deftest carve-test-preview-passes-the-include-root ()
+  (carve-test--with-stub-cli
+   "echo \"$#:$1:$2\""
+   (lambda (dir)
+     (should (equal (car (carve-test--preview "x\n" (concat dir "a.crv")))
+                    (format "2:--include-root:%s\n" (directory-file-name dir))))
+     (should (equal (car (carve-test--preview "x\n")) "0::\n"))
+     (should (equal (car (carve-test--preview "x\n" "/ssh:host:/tmp/a.crv"))
+                    "0::\n")))))
+
+(ert-deftest carve-test-preview-keeps-diagnostics-out-of-the-output ()
+  (carve-test--with-stub-cli
+   "echo '<p>x</p>'; echo 'carve: note' >&2"
+   (lambda (_dir)
+     (should (equal (carve-test--preview "x\n")
+                    '("<p>x</p>\n" . "carve: note\n")))))
+  ;; A clean run empties the diagnostics of the one before.
+  (carve-test--with-stub-cli
+   "echo '<p>y</p>'"
+   (lambda (_dir)
+     (should (equal (carve-test--preview "y\n") '("<p>y</p>\n" . ""))))))
+
+(ert-deftest carve-test-preview-reports-a-failure ()
+  (carve-test--with-stub-cli
+   "echo 'carve: broken' >&2; exit 3"
+   (lambda (_dir)
+     (should (equal (cadr (should-error (carve-test--preview "x\n")
+                                        :type 'user-error))
+                    "Carve preview failed (exit 3); see *Carve Diagnostics*"))
+     (should (equal (with-current-buffer "*Carve Diagnostics*" (buffer-string))
+                    "carve: broken\n")))))
+
+(ert-deftest carve-test-sample-images-exist ()
+  (let ((dir (file-name-directory (locate-library "carve-mode"))))
+    (with-temp-buffer
+      (insert-file-contents (expand-file-name "sample.crv" dir))
+      (while (re-search-forward "!\\[[^]]*\\](\\([^):]+\\))" nil t)
+        (should (file-exists-p (expand-file-name (match-string 1) dir)))))))
+
 (ert-deftest carve-test-import-writes-and-visits-the-sibling ()
   (carve-test--with-stub-cli
    "echo \"$1 $2 $3\"; echo '*bold*'"

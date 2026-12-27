@@ -42,6 +42,24 @@
     (should (string-match-p "<h2>Section</h2>" (buffer-string)))
     (should (string-match-p "<em>text</em>" (buffer-string)))))
 
+(ert-deftest carve-cli-test-preview-resolves-an-include-beside-the-file ()
+  "An include is read from the directory of the visited file."
+  (carve-cli-tests--skip-unless-cli)
+  (let ((dir (file-name-as-directory (make-temp-file "carve-cli" t))))
+    (unwind-protect
+        (progn
+          (write-region "Included /text/.\n" nil (concat dir "part.crv"))
+          (with-temp-buffer
+            (insert "{{ part.crv }}\n")
+            (carve-mode)
+            (setq buffer-file-name (concat dir "main.crv"))
+            (let ((display-buffer-overriding-action '(display-buffer-no-window)))
+              (unwind-protect (carve-preview-buffer)
+                (setq buffer-file-name nil))))
+          (with-current-buffer "*Carve Output*"
+            (should (string-match-p "Included <em>text</em>" (buffer-string)))))
+      (delete-directory dir t))))
+
 (ert-deftest carve-cli-test-import-runs-the-0.2-import-command ()
   "`carve-import-file' converts Markdown with `carve import --from markdown'."
   (carve-cli-tests--skip-unless-cli)

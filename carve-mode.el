@@ -4009,22 +4009,48 @@ BOUND, MOVE, BACKWARD and LOOKING-AT as `outline-search-function' takes them."
   "Return non-nil when the Carve command-line tool is on variable `exec-path'."
   (and carve-command (executable-find carve-command)))
 
+(defun carve--include-arguments ()
+  "Return the CLI arguments that let includes read this file's directory."
+  (when (and buffer-file-name (not (file-remote-p buffer-file-name)))
+    (list "--include-root"
+          (directory-file-name (file-name-directory buffer-file-name)))))
+
 (defun carve-compile-region (start end)
   "Render the Carve text between START and END with the `carve' CLI.
-Output is shown in a `*Carve Output*' buffer.  When the tool is not
-installed, signal a user error instead of failing obscurely."
+Output is shown in a `*Carve Output*' buffer, and what the tool reports goes
+to `*Carve Diagnostics*'.  In a buffer that visits a file, includes are read
+from the directory of that file.  When the tool is not installed or fails,
+signal a user error."
   (interactive "r")
   (unless (carve--available-p)
     (user-error "The `%s' command was not found on PATH; cannot preview"
                 carve-command))
-  (let ((input (buffer-substring-no-properties start end))
-        (out (get-buffer-create "*Carve Output*")))
-    (with-current-buffer out
-      (erase-buffer))
-    (with-temp-buffer
-      (insert input)
-      (call-process-region (point-min) (point-max) carve-command nil out nil))
-    (display-buffer out)))
+  (let ((command carve-command)
+        (arguments (carve--include-arguments))
+        (input (buffer-substring-no-properties start end))
+        (out (get-buffer-create "*Carve Output*"))
+        (diagnostics (get-buffer-create "*Carve Diagnostics*"))
+        (errfile (make-temp-file "carve-preview"))
+        status)
+    (unwind-protect
+        (progn
+          (with-current-buffer out
+            (erase-buffer))
+          (with-temp-buffer
+            (insert input)
+            (setq status (apply #'call-process-region (point-min) (point-max)
+                                command nil (list out errfile) nil arguments)))
+          (with-current-buffer diagnostics
+            (erase-buffer)
+            (insert-file-contents errfile)))
+      (delete-file errfile))
+    (unless (eq status 0)
+      (display-buffer diagnostics)
+      (user-error "Carve preview failed (exit %s); see *Carve Diagnostics*"
+                  status))
+    (display-buffer out)
+    (when (> (buffer-size diagnostics) 0)
+      (message "Carve reported diagnostics; see *Carve Diagnostics*"))))
 
 (defun carve-preview-buffer ()
   "Render the whole buffer with the `carve' CLI via `carve-compile-region'."
@@ -4075,7 +4101,8 @@ FILE defaults to the current buffer's file when it has a known extension,
 and a prefix argument prompts for FORMAT.  CLI errors are shown in the
 `*Carve Import*' buffer."
   (interactive (carve--import-read-args current-prefix-arg))
-  (let* ((file (expand-file-name file))
+  (let* ((command carve-command)
+         (file (expand-file-name file))
          (format (or format (carve--import-format file)
                      (user-error "Unknown source format for %s" file)))
          (target (carve--import-target file))
@@ -4094,7 +4121,7 @@ and a prefix argument prompts for FORMAT.  CLI errors are shown in the
           (coding-system-for-write 'utf-8-unix))
       (unwind-protect
           (with-temp-buffer
-            (let ((status (call-process carve-command nil
+            (let ((status (call-process command nil
                                         (list (current-buffer) errfile) nil
                                         "import" "--from" format
                                         ;; Unibyte, so the UTF-8 binding
@@ -4116,7 +4143,7 @@ and a prefix argument prompts for FORMAT.  CLI errors are shown in the
                 (if (eq status 0)
                     ;; carve-js 0.1.7's npm bin exits 0 without running.
                     (user-error "`%s import' printed nothing; is it the Carve CLI?"
-                                carve-command)
+                                command)
                   (user-error "Carve import failed (exit %s); see *Carve Import*"
                               status)))))
         (delete-file errfile)))
