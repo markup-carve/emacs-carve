@@ -501,6 +501,114 @@ marker - and a tab does not separate (markup-carve/carve#525)."
   (should (equal (carve-test--text-with-face "|=> Price |<^ x |\n" 'carve-table-face)
                  "|=||")))
 
+(ert-deftest carve-test-table-header-mark-needs-a-separator ()
+  (dolist (case '(("|=SUM(A1)|\n" . "||") ("|=H|\n" . "||") ("|=| a |\n" . "|=||") ("| a |=<|\n" . "||=<|")
+                  ("|=\tH |\n" . "|=|") ("|={.x} H |= I |\n" . "|=|=|")))
+    (should (equal (carve-test--text-with-face (car case) 'carve-table-face)
+                   (cdr case)))))
+
+(ert-deftest carve-test-table-row-with-attributes-or-a-comment ()
+  (dolist (src '("| A | B |{.r}\n" "| A | B | {.r}\n" "| A | B | %% note\n"
+                 "> | A | B |{.r}\n" "| A | B |{x=\"|\"}\n"))
+    (should (equal (carve-test--text-with-face src 'carve-table-face) "|||")))
+  (dolist (src '("| a \\|\n" "text\n> | A |\n" "| A | B | %% x | y\n" "| a |{>}\n"))
+    (should (equal (carve-test--text-with-face src 'carve-table-face) ""))))
+
+(ert-deftest carve-test-table-pipes-in-a-cell-are-text ()
+  (dolist (case '(("| `a | b` | c |\n" . "|||") ("| ``a ` | b`` | c |\n" . "|||")
+                  ("| a \\| b | c |\n" . "|||") ("| a \\\\| b |\n" . "|||")
+                  ("| \\`a | b` |\n" . "|||") ("| `a | b |\n" . "|||")
+                  ("| a |\n+ `x | y` |\n" . "||+|")))
+    (should (equal (carve-test--text-with-face (car case) 'carve-table-face)
+                   (cdr case)))))
+
+(ert-deftest carve-test-table-span-markers ()
+  (dolist (case '(("| A | < | C |\n| B | D | ^ |\n" . "||<|||||^|")
+                  ("| a |<|<|\n" . "||<|<|")
+                  ("| a |\n%% note\n|{.x}^ |\n" . "|||^|")
+                  ("> | a |\n> |= ^ |\n" . "|||=^|")
+                  ;; Nothing to merge with, or more than the marker.
+                  ("| < | b |\n" . "|||") ("| ^ | b |\n" . "|||")
+                  ("| a |\n\n| ^ |\n" . "||||") ("> | a |\n| ^ |\n" . "||||")
+                  ("| a | < b |\n| ^ c |\n" . "|||||")
+                  ("| a | b |\n| ^ | < |\n" . "||||^||")
+                  ("| a |\n+ ^ |\n" . "||+|")
+                  ("| C |{# hello #} < |\n" . "|||")
+                  ("| C |{.r}{.s}< |\n" . "||<|") ("| C |{.r}{>}< |\n" . "|||") ("| C |{>.}< |\n" . "|||")
+                  ("| C |{title=\"x\\|y\"}< |\n" . "||<|")
+                  ("| C |{title=\"x|y\"}< |\n" . "||||")
+                  ("| C |{> title=\"x|y\"}< |\n" . "||||")
+                  ("| C |{>.x}{.r}< |\n" . "||{>.x}<|")
+                  ("| A | B |\n| a= ^ | < |\n" . "|||||<|")))
+    (should (equal (carve-test--text-with-face (car case) 'carve-table-face)
+                   (cdr case)))))
+
+(ert-deftest carve-test-table-continuation-needs-a-row ()
+  (should (equal (carve-test--text-with-face "text\n+ a | b |\n" 'carve-table-face) ""))
+  (should (equal (carve-test--text-with-face "| a | b |\n+ c | d |\n+ e |\n"
+                                             'carve-table-face)
+                 "|||+||+|"))
+  (dolist (case '(("| a \\|\n+ b |\n" . "") ("| A |\n> + B |\n" . "||")
+                  ("| A |\n%% note\n+ B |\n" . "||+|")
+                  ("| A |\n+ x \\|\n%% note\n+ B |\n" . "||")
+                  ("- > | A |\n  > + B |\n" . "+|")
+                  ("- - > | A |\n > + C |\n" . "")
+                  ("  - | A |\n\t+ B |\n" . "+|")
+                  ("-{title=\"a > b\"} | A |\n  + B |\n" . "+|")
+                  ("> | A |\n%% note\n> + B |\n" . "||+|")
+                  ("| A |\n\n+ B |\n" . "||")
+                  ("| x | y |\n+ a |= b |\n" . "|||+||")
+                  ("| x | y |\n+ a |{>} b |\n" . "|||+||")))
+    (should (equal (carve-test--text-with-face (car case) 'carve-table-face)
+                   (cdr case)))))
+
+(ert-deftest carve-test-table-continuation-ignores-the-narrowing ()
+  (with-temp-buffer
+    (insert "| A |\n+ B |\n")
+    (carve-mode)
+    (forward-line -1)
+    (save-restriction
+      (narrow-to-region (point) (point-max))
+      (should (carve--table-continuation-p)))))
+
+(ert-deftest carve-test-table-continuation-ignores-the-tab-width ()
+  (dolist (width '(2 8))
+    (with-temp-buffer
+      (insert "  - | A |\n\t+ B |\n")
+      (carve-mode)
+      (setq tab-width width)
+      (forward-line -1)
+      (should (carve--table-continuation-p)))))
+
+(ert-deftest carve-test-table-continuations-are-looked-up-once ()
+  "Lines that only look like continuation rows do not reread each other."
+  (with-temp-buffer
+    (dotimes (_ 200) (insert "+ a |\n"))
+    (carve-mode)
+    (let ((calls 0)
+          (depth (symbol-function 'carve--quote-depth)))
+      (cl-letf (((symbol-function 'carve--quote-depth)
+                 (lambda () (setq calls (1+ calls)) (funcall depth))))
+        (goto-char (point-min))
+        (while (not (eobp))
+          (should-not (carve--table-continuation-p))
+          (forward-line 1)))
+      (should (< calls 1000)))))
+
+(ert-deftest carve-test-new-table-row-frees-the-prose-above ()
+  (with-temp-buffer
+    (insert "a `x %% y\n| abc\nend` z\n")
+    (carve-mode)
+    (font-lock-ensure)
+    (syntax-ppss (point-max))
+    (goto-char (point-min))
+    (search-forward "abc")
+    (insert " |")
+    (syntax-ppss (point-max))
+    (goto-char (point-min))
+    (search-forward "y")
+    (should (nth 4 (syntax-ppss)))))
+
 (ert-deftest carve-test-footnote-ref ()
   "A `[^id]' footnote reference is fontified."
   (should (carve-test--face-includes
@@ -2129,22 +2237,23 @@ what keeps a percentage safe."
   (should-not (carve-test--face-includes
                (carve-test--face-at "a \\%% b\n" "b") 'font-lock-comment-face)))
 
-(ert-deftest carve-test-percent-in-an-unpartnered-run-is-not-a-comment ()
-  "An unpartnered backtick run is a span to the end of its PARAGRAPH.
-So a `%%' after it is inside the span and opens nothing - and the paragraph is
-the bound, not the line: the next line is inside the run and the one after the
-blank line is not.
-
-The face asserted is the DELIMITER face, because that is what a `%%' run takes
-when it opens a comment; the payload face is a separate question, and it is
-the one markup-carve/emacs-carve#21 is about."
-  (let ((src "a `x %% y\nb %% c\n\nd %% e\n"))
-    (should-not (carve-test--face-includes
-                 (carve-test--face-at src "%% y") 'font-lock-comment-delimiter-face))
-    (should-not (carve-test--face-includes
-                 (carve-test--face-at src "%% c") 'font-lock-comment-delimiter-face))
+(ert-deftest carve-test-percent-after-an-unpartnered-run-is-a-comment ()
+  "An unpartnered backtick run is text, so a `%%' after it opens a comment."
+  (dolist (src '("a `x %% y\n" "a `x\nb %% y\n" "a ``x `c` %% y\n" "| a `b | %% y\n"))
     (should (carve-test--face-includes
-             (carve-test--face-at src "%% e") 'font-lock-comment-delimiter-face))))
+             (carve-test--face-at src "%% y") 'font-lock-comment-delimiter-face)))
+  (should-not (carve-test--face-includes
+               (carve-test--face-at "a `x %% y\nb` c\n" "%% y")
+               'font-lock-comment-delimiter-face)))
+
+(ert-deftest carve-test-code-span-closer-past-the-syntax-chunk ()
+  "The syntax pass reads a code span whose closer lies past the asked position."
+  (with-temp-buffer
+    (insert "a `x %% y\n" (apply #'concat (make-list 400 "words on a line\n"))
+            "end` z\n")
+    (carve-mode)
+    (goto-char (point-min))
+    (should-not (nth 4 (syntax-ppss (line-end-position))))))
 
 (ert-deftest carve-test-a-comment-is-still-a-comment ()
   "The narrowing does not take the comment constructs with it.
@@ -2187,20 +2296,33 @@ outside it and a payload reaching either seam coloured."
   (should-not (carve-test--face-includes
                (carve-test--face-at "a ``x `y` z`` w\n" "w") 'carve-code-face)))
 
-(ert-deftest carve-test-unpartnered-backtick-run-reaches-its-paragraph ()
-  "An unclosed run is a span to the end of its PARAGRAPH, not to nowhere.
-The engine renders `a `x *b* y' as `a <code>x *b* y</code>'; the rest of the
-line stayed live here, so an emphasis run after an unclosed backtick coloured.
-The paragraph is the bound: the next line is inside the span and the one after
-a blank line is not."
-  (dolist (src '("a `x *b* y\nc *d* e\n\nf *g* h\n"
-                 "a ``x *b* y\nc *d* e\n\nf *g* h\n"))
-    (should (carve-test--face-includes
-             (carve-test--face-at src "*b*") 'carve-code-face))
-    (should (carve-test--face-includes
-             (carve-test--face-at src "*d*") 'carve-code-face))
-    (should (carve-test--face-includes
-             (carve-test--face-at src "*g*") 'carve-bold-face))))
+(ert-deftest carve-test-unpartnered-backtick-run-is-text ()
+  "The markup after an unpartnered run is live, and so are shorter runs in it."
+  (dolist (src '("a `x *b* y\nc *d* e\n" "a ``x *b* y\nc *d* e\n"
+                 "a $`x *b* y\nc *d* e\n" "| `a | *b* |\n| b` | *d* |\n"))
+    (dolist (run '("*b*" "*d*"))
+      (should (carve-test--face-includes
+               (carve-test--face-at src run) 'carve-bold-face)))
+    (should-not (carve-test--face-includes
+                 (carve-test--face-at src "`") 'carve-code-face)))
+  (should (carve-test--face-includes
+           (carve-test--face-at "a ``x `*b*` y\n" "*b*") 'carve-code-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at "[a `b](u) c\n" "a `b") 'carve-link-text-face)))
+
+(ert-deftest carve-test-prose-end-is-found-once-per-run ()
+  "The search for the end of a run does not start over at each construct."
+  (dolist (line '("| `x` | {# a #} |\n" "words `x` and {# a #}\n"))
+    (with-temp-buffer
+      (insert (apply #'concat (make-list 100 line)))
+      (carve-mode)
+      (let* ((calls 0)
+             (count (lambda (&rest _) (setq calls (1+ calls)))))
+        ;; Asked once for each line that the search walks over.
+        (advice-add 'carve--metadata-end :before count)
+        (unwind-protect (font-lock-ensure)
+          (advice-remove 'carve--metadata-end count))
+        (should (< calls 1000))))))
 
 (ert-deftest carve-test-delimited-comment-crosses-a-soft-break ()
   "`{% ... %}' delimits a comment inside a PARAGRAPH, not inside a line.
@@ -2273,11 +2395,11 @@ the only way to ask."
 
 (ert-deftest carve-test-a-chunk-is-widened-to-its-paragraph ()
   "A multi-line run keeps its payload when only its SECOND line is fontified.
-The three matchers that reach past a line - an unpartnered backtick run and
+The three matchers that reach past a line - a backtick run and
 the two delimited comments - are handed a chunk of the buffer by font-lock,
 and a chunk starting inside a run has no opener to find."
   (should (carve-test--face-includes
-           (carve-test--face-after-partial-fontify "a `x *b* y\nc *d* e\n" "c *d*" "*d*")
+           (carve-test--face-after-partial-fontify "a `x *b* y\nc *d*` e\n" "c *d*" "*d*")
            'carve-code-face))
   (should (carve-test--face-includes
            (carve-test--face-after-partial-fontify "a {% x\n*b* %} z\n" "*b*" "*b*")

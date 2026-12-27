@@ -47,7 +47,12 @@ changed from 0.1.
   is not an attribute block, and neither is a brace on a raw fence or a sigil
   div such as `::: >`.
 - Tables: `|`, header `|=`, cell alignment in braces (`|={>}`, `|{~v .x}`),
-  rowspan `^`, colspan `<`, and `+` continuation rows.
+  rowspan `^`, colspan `<`, and `+` continuation rows. A row may end in an
+  attribute block or a `%%` comment. A pipe that is escaped or inside a code
+  span is cell text, `|=` is a header mark only before a blank, a pipe or an
+  alignment (`|=SUM(A1)|` is data), and `^` or `<` is a span marker only alone
+  in a cell that has a row above it or a cell to its left (columns are not
+  counted).
 - Footnotes: references `[^id]`, inline footnotes `^[text]`, and definitions
   `[^id]: ...`.
 - Snippets: definitions `{$name}: value` at column 0 and uses `{{ $name }}`,
@@ -366,10 +371,11 @@ block anywhere, so the mode leaves it alone: painting it would let one stray
 indented delimiter turn the rest of the file into code.
 
 Inline runs that hold a payload are bounded by their PARAGRAPH rather than by
-their line, which is where the engine bounds them: a backtick run with no
-partner is a code span to the end of its paragraph, and `{% ... %}` and
+their line, which is where the engine bounds them: a code span, `{% ... %}` and
 `{# ... #}` may be written across a soft line break. A blank line ends all
-three.
+three, and so does the end of a table row. A backtick run with no partner is
+text, and the markup and comments after it stay live. A code span that is
+continued on a `+` row is the exception: the mode does not follow it there.
 
 The constructs that are deliberately not fontified are listed with their
 reasons in `carve-mode.el`, under "Constructs this mode does not fontify, and
