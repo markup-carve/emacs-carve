@@ -2638,7 +2638,7 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
        (let (shown)
          (cl-letf (((symbol-function 'display-buffer)
                     (lambda (buffer &rest _) (push (buffer-name buffer) shown))))
-           (carve-test--preview "x\n"))
+           (should-error (carve-test--preview "x\n") :type 'user-error))
          (should (equal shown (list (cdr case)))))))))
 
 (ert-deftest carve-test-preview-refreshes-read-only-buffers ()
@@ -2656,12 +2656,9 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
   (carve-test--with-stub-cli
    "echo 'carve: broken' >&2; exit 3"
    (lambda (_dir)
-     (let (said)
-       (cl-letf (((symbol-function 'message)
-                  (lambda (&rest args) (setq said (apply #'format args)))))
-         (carve-test--preview "x\n"))
-       (should (equal said
-                      "Carve preview failed (exit 3); see *Carve Diagnostics*")))
+     (should (equal (cadr (should-error (carve-test--preview "x\n")
+                                        :type 'user-error))
+                    "Carve preview failed (exit 3); see *Carve Diagnostics*"))
      (should (equal (with-current-buffer "*Carve Diagnostics*" (buffer-string))
                     "carve: broken\n")))))
 
