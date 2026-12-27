@@ -535,6 +535,9 @@ marker - and a tab does not separate (markup-carve/carve#525)."
                   ("| a |\n+ ^ |\n" . "||+|")
                   ("| C |{# hello #} < |\n" . "|||")
                   ("| C |{.r}{.s}< |\n" . "||<|") ("| C |{.r}{>}< |\n" . "|||") ("| C |{>.}< |\n" . "|||")
+                  ("| C |{title=\"x\\|y\"}< |\n" . "||<|")
+                  ("| C |{title=\"x|y\"}< |\n" . "||||")
+                  ("| C |{> title=\"x|y\"}< |\n" . "||||")
                   ("| C |{>.x}{.r}< |\n" . "||{>.x}<|")
                   ("| A | B |\n| a= ^ | < |\n" . "|||||<|")))
     (should (equal (carve-test--text-with-face (car case) 'carve-table-face)
@@ -550,6 +553,7 @@ marker - and a tab does not separate (markup-carve/carve#525)."
                   ("| A |\n+ x \\|\n%% note\n+ B |\n" . "||")
                   ("- > | A |\n  > + B |\n" . "+|")
                   ("- - > | A |\n > + C |\n" . "")
+                  ("  - | A |\n\t+ B |\n" . "+|")
                   ("-{title=\"a > b\"} | A |\n  + B |\n" . "+|")
                   ("| A |\n\n+ B |\n" . "||")
                   ("| x | y |\n+ a |= b |\n" . "|||+||")
@@ -564,6 +568,15 @@ marker - and a tab does not separate (markup-carve/carve#525)."
     (forward-line -1)
     (save-restriction
       (narrow-to-region (point) (point-max))
+      (should (carve--table-continuation-p)))))
+
+(ert-deftest carve-test-table-continuation-ignores-the-tab-width ()
+  (dolist (width '(2 8))
+    (with-temp-buffer
+      (insert "  - | A |\n\t+ B |\n")
+      (carve-mode)
+      (setq tab-width width)
+      (forward-line -1)
       (should (carve--table-continuation-p)))))
 
 (ert-deftest carve-test-table-continuations-are-looked-up-once ()

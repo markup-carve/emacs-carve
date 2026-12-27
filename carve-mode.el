@@ -335,22 +335,25 @@ The tag is empty or runs of letters and digits joined by single hyphens;
 0.2 sets no length on a run.")
 
 (eval-and-compile
-  (defun carve--quoted-rx (q)
+  (defun carve--quoted-rx (q &optional stops)
     "Return the `rx' form of text quoted in Q on one line, with escapes.
+STOPS is a string of characters that need an escape as well.
 Runs of plain characters are matched as runs, so a long value does not
 overflow the regexp stack."
-    `(seq ,q (zero-or-more (not (in ,q "\\\n")))
-          (zero-or-more "\\" (not (in "\n")) (zero-or-more (not (in ,q "\\\n"))))
+    `(seq ,q (zero-or-more (not (in ,q "\\\n" ,(or stops ""))))
+          (zero-or-more "\\" (not (in "\n"))
+                        (zero-or-more (not (in ,q "\\\n" ,(or stops "")))))
           ,q))
 
-  (defun carve--attribute-item-form (value-stops)
+  (defun carve--attribute-item-form (value-stops &optional quoted-stops)
     "Return the `rx' form of one attribute block part (C2-I-029 to C2-I-033).
-VALUE-STOPS is a string of further characters an unquoted value stops at."
+VALUE-STOPS is a string of further characters an unquoted value stops at,
+QUOTED-STOPS one of characters a quoted value has to escape."
     (let* ((name '(one-or-more (in "a-zA-Z0-9_-")))
            (key '(seq (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-"))))
            ;; A bare key does not start with `_' (C2-I-031).
            (bare-key '(seq (in "a-zA-Z") (zero-or-more (in "a-zA-Z0-9_-"))))
-           (quoted (lambda (q) (carve--quoted-rx q)))
+           (quoted (lambda (q) (carve--quoted-rx q quoted-stops)))
            (value `(or ,(funcall quoted "\"") ,(funcall quoted "'")
                        (one-or-more (not (in " \t\"'\\|}\n" ,value-stops))))))
       `(or ,carve--language-item-rx
@@ -1136,6 +1139,7 @@ Comment lines may stand between it and the table."
   (carve--save-widened
     (let ((row (rx "+" (zero-or-more not-newline) "|" (zero-or-more (in " \t"))
                    line-end))
+          (tab-width 4)
           (tick (buffer-chars-modified-tick))
           (depth (carve--quote-depth))
           (known 'none)
@@ -2414,20 +2418,25 @@ renders nothing came back bold."
       (group (in "|+")))
   "The start of a table row or a continuation row, after its quote markers.")
 
+(defconst carve--table-attributes-rx
+  (let ((item (carve--attribute-item-form "" "|")))
+    `(seq (zero-or-more " ") ,item (zero-or-more (one-or-more " ") ,item)
+          (zero-or-more " ")))
+  "The `rx' form of an attribute list in a cell, where a pipe is escaped.")
+
 (defconst carve--table-alignment-re
   (rx-to-string
    `(seq "{" (or (seq (in "<>~") (opt (in "^~v"))) (seq "?" (in "^~v")))
-         (zero-or-more " ")
-         (opt ,carve--attribute-item-rx
-              (zero-or-more (one-or-more " ") ,carve--attribute-item-rx)
-              (zero-or-more " "))
+         (or ,carve--table-attributes-rx (zero-or-more " "))
          "}"))
   "A brace block that starts with a cell alignment.")
 
 (defconst carve--table-cell-blocks-re
-  (rx (opt (regexp carve--table-alignment-re))
-      (zero-or-more (regexp carve--marker-attribute-re))
-      (zero-or-more (in " \t")))
+  (rx-to-string
+   `(seq (opt (regexp ,carve--table-alignment-re))
+         (zero-or-more "{" ,carve--table-attributes-rx "}")
+         (zero-or-more (in " \t")))
+   t)
   "The alignment and the attribute blocks at the start of a cell.")
 
 (defconst carve--table-cell-re
