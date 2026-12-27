@@ -291,8 +291,9 @@ source change; these are the ones the highlighting shows:
   `~~~` run opens no fence.
 - A bare `_x_`, `~x~` or `=x=` is text; write `{_x_}`, `{~x~}` or `{=x=}`.
   `{~old~>new~}` is a strike of `old~>new`, not a substitution.
-- A lone `+` line, a `+` bullet and a grid table border are text. The `+`
-  table continuation row stays.
+- A `+` bullet and a grid table border are text, and so is a lone `+` line,
+  except at column 0 directly below a list item or a quote: there it attaches
+  the block on the next line. The `+` table continuation row stays.
 - A GFM separator row is an ordinary table row, and a glued `|=>` or `|=~` is
   cell text; alignment goes in braces (`|={>}`).
 - A caption sits directly below its block, with no blank line between.
@@ -327,10 +328,16 @@ below a table row, a fence, a quote, an image or display math line or a
 container fence. Inside `> ` quotes,
 headings, list markers, definitions, tables and container fences are painted.
 `M-q` fills a paragraph, a list item, a quote (behind its markers) or a
-definition, and leaves headings, table rows, fences, container fences, comment
-lines, attribute lines and code or comment block bodies alone. Filling reads
-lines one at a time, so it also stops at a heading-, quote- or attribute-shaped
-line that Carve 0.2 reads as a lazy line of the paragraph above.
+definition, and leaves headings, table rows and their `+` continuation rows,
+fences, container fences, a `+` that attaches a block, attribute lines, and code
+or comment block bodies alone. Every line in a line block (`::: |`) or a
+hard-break block (`::: \`) stays as it is, and so does a line with a `%%`
+comment, wherever the comment starts. A line that ends in a hard break is not
+joined with the next one. Blanks inside inline code, a link destination or
+title, or a glued attribute block are neither squeezed nor used to wrap, so such
+a line can run past `fill-column`. Filling reads lines one at a time, so it also
+stops at a heading-, quote- or attribute-shaped line that Carve 0.2 reads as a
+lazy line of the paragraph above.
 
 A link label or destination stays on its line and is read up to 500
 characters; a longer one is not painted as a link.
