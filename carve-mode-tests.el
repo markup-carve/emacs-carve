@@ -1200,7 +1200,7 @@ At either indent, both passes treat percent signs as code through EOF."
            (carve-test--face-at "para\n\n- a\n" "- a") 'carve-list-marker-face))
   (should (carve-test--face-includes
            (carve-test--face-at "# H\n- a\n" "- a") 'carve-list-marker-face))
-  ;; Past the lookback limit the context is unknown, and the marker stays one.
+  ;; However long the item text is.
   (should (carve-test--face-includes
            (carve-test--face-at
             (concat "- a\n" (mapconcat #'identity (make-list 210 "lazy") "\n")
@@ -2700,6 +2700,11 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
       (should (equal (buffer-substring-no-properties (point-min) (point-max))
                      want)))))
 
+(ert-deftest carve-test-fill-keeps-continued-headings ()
+  (dolist (pos '(7 11))
+    (should (equal (carve-test--fill "= A\n  = B\nbody\n" pos)
+                   "= A\n  = B\nbody\n"))))
+
 (ert-deftest carve-test-fill-restores-blanks-after-an-error ()
   (with-temp-buffer
     (insert "Read `one two` and `three four` now\nmore")
@@ -2759,6 +2764,139 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
                    ("text\n%% c\n# H\n" "H\n" carve-heading-face)))
     (ert-info (src :prefix "Input: ")
       (should-not (carve-test--face-includes (carve-test--face-at src at) face)))))
+
+(defun carve-test--headings (text)
+  "Return the imenu labels of TEXT, checked against outline navigation.
+Outline visits the headings at the start of a line."
+  (with-temp-buffer
+    (insert text)
+    (carve-mode)
+    (let ((index (carve--imenu-create-index)) lines)
+      (when (boundp 'outline-search-function)
+        (goto-char (point-min))
+        (when (carve--outline-search nil nil nil t)
+          (push (line-number-at-pos) lines))
+        (while (progn (outline-next-heading) (not (eobp)))
+          (push (line-number-at-pos) lines))
+        (should (equal (nreverse lines)
+                       (cl-loop for (_ . pos) in index
+                                when (save-excursion (goto-char pos)
+                                                     (zerop (current-indentation)))
+                                collect (line-number-at-pos pos)))))
+      (mapcar #'car index))))
+
+(ert-deftest carve-test-headings-know-their-context ()
+  "A region marker ends a paragraph, and indented lines continue a heading."
+  (pcase-dolist
+      (`(,text . ,want)
+       '(("text\n%% #region demo\n= Head\n%% #endregion\n" "Head")
+         ("text\n%% note\n= Head\n")
+         ("= A\n  = B\ntext\n" "A")
+         ("= A\n   b\n  c\n = B\n= C\n" "A" "C")
+         ("  = A\n    = B\n" "A")
+         ("> = A\n>   = B\n")
+         ("= A\n  | a |\n  = B\n" "A" "B")
+         ("= A\n  %% #region x\n  = B\n" "A" "B")
+         ("= A\n%% note\n  = B\n" "A")
+         ("= A\n= B\n" "A" "B")
+         ("Intro\n%% #region demo\n  prose\n= Not one\n%% #endregion\n")
+         ("Intro\n%% #region demo\n| a |\n^ cap\n= Head\n%% #endregion\n" "Head")
+         ("- ```txt\n  data\n  data\n= End\n" "End")
+         ("- parent\n  - %%%\n= End\n" "End")
+         ("- %%%\n  data\n%% note\n= End\n" "End")
+         ("| a |\n%% note\n^ cap\n= A\n" "A")
+         ("    = A\n\t= B\n" "A" "B")
+         ("| a |\n^ caption\n= A\n" "A")
+         ("= Head\n\n= \n\n  == Sub\n\n= End\n" "Head" " Sub" "End")))
+    (should (equal (carve-test--headings text) want)))
+  ;; A list marker below a heading at its own column still opens an item.
+  (should-not (carve-test--face-includes
+               (carve-test--face-at "= A\n - x\n" "- x") 'carve-list-marker-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at "- i\n\n  = A\n    - B\n" "- B")
+           'carve-list-marker-face)))
+
+(ert-deftest carve-test-long-paragraph-keeps-its-state ()
+  "A paragraph has no longest length (C2-B-012)."
+  (dolist (lines '(99 100 101 199 200 201 450))
+    (let ((text (concat (apply #'concat (make-list lines "plain text\n"))
+                        "= fake\n\n= Real\n")))
+      (should (equal (carve-test--headings text) '("Real")))
+      (should-not (carve-test--face-includes
+                   (carve-test--face-at text "fake") 'carve-heading-face))))
+  ;; An edit far above changes what a line far below is.
+  (with-temp-buffer
+    (insert "= H\n" (apply #'concat (make-list 450 "  plain\n")) "= Second\n")
+    (carve-mode)
+    (goto-char (point-min))
+    (should (equal (mapcar #'car (carve--imenu-create-index)) '("H" "Second")))
+    (insert "text\n")
+    (should-not (carve--imenu-create-index))
+    (delete-region (point-min) (point))
+    (should (equal (mapcar #'car (carve--imenu-create-index)) '("H" "Second")))))
+
+(ert-deftest carve-test-imenu-visits-each-region-once ()
+  "Building the index does not search the fences above every heading."
+  (with-temp-buffer
+    (dotimes (_ 200) (insert "```txt\n= code\n```\n\n= Heading\n\n"))
+    (carve-mode)
+    (carve--verbatim-scan (point-max))
+    (let ((calls 0))
+      (cl-letf* ((find (symbol-function 'carve--verbatim-region-at))
+                 ((symbol-function 'carve--verbatim-region-at)
+                  (lambda (pos) (setq calls (1+ calls)) (funcall find pos))))
+        (should (= (length (carve--imenu-create-index)) 200)))
+      (should (= calls 0)))))
+
+(ert-deftest carve-test-outline-search-is-set-in-the-first-buffer ()
+  "Outline skips fences although nothing loaded it before the mode."
+  (skip-unless (>= emacs-major-version 29))
+  (let ((script
+         (prin1-to-string
+          '(with-temp-buffer
+             (insert "= A\n\n```txt\n= Code\n```\n\n= B\n")
+             (carve-mode)
+             (outline-minor-mode 1)
+             (goto-char (point-min))
+             (outline-next-heading)
+             (princ (line-number-at-pos))))))
+    (with-temp-buffer
+      (call-process (expand-file-name invocation-name invocation-directory)
+                    nil t nil "-Q" "--batch"
+                    "-l" (locate-library "carve-mode") "--eval" script)
+      (should (equal (buffer-string) "7")))))
+
+(ert-deftest carve-test-quoted-heading-ignores-the-quote-indentation ()
+  (should (carve-test--face-includes
+           (carve-test--face-at "> = First\n  > = Second\n" "Second")
+           'carve-heading-face)))
+
+(ert-deftest carve-test-paragraph-state-is-kept-per-reading ()
+  "A walk through the same lines from outside the quote has its own record."
+  (with-temp-buffer
+    (dotimes (_ 99) (insert "  prose\n"))
+    (insert "%% note\n%% note\n> quote\n= fake\n")
+    (carve-mode)
+    (forward-line -1)
+    (carve--paragraph-state)
+    (forward-line -1)
+    (should (eq (carve--paragraph-state t) 'para))))
+
+(ert-deftest carve-test-outline-changes-only-the-marker ()
+  (pcase-dolist
+      (`(,text ,command ,want)
+       '(("= Alpha\n\n== Bravo\n" outline-promote "= Alpha\n\n= Bravo\n")
+         ("== Bravo\n" outline-demote "=== Bravo\n")
+         ("### Bravo\n" outline-promote "## Bravo\n")
+         ("## Bravo\n" outline-demote "### Bravo\n")))
+    (with-temp-buffer
+      (insert text)
+      (carve-mode)
+      (outline-minor-mode 1)
+      (goto-char (point-min))
+      (search-forward "Bravo")
+      (call-interactively command)
+      (should (equal (buffer-string) want)))))
 
 (ert-deftest carve-test-lazy-heading-lines-stay-out-of-navigation ()
   "A heading-shaped lazy line is text in a quote, imenu and outline (U-001)."
