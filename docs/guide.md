@@ -225,6 +225,12 @@ The server receives this as
 `{"carve":{"severities":{"heading-marker-mixed":"warning","plus-attach":"information","bare-html-tag":"off"}}}`.
 The carve-lsp guide lists every rule and the other settings.
 
+With eglot, `carve-lsp-setup` also adds these settings as the `carve` section of
+the default `eglot-workspace-configuration`, next to any sections you set there
+before the call. A project that sets `eglot-workspace-configuration` in its
+`.dir-locals.el` replaces that default, so give it a `:carve` section of its
+own.
+
 ## Export
 
 Export comes from carve-lsp, not from `carve-mode`: without the language server

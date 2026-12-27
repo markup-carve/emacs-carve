@@ -163,6 +163,58 @@ find-references to one folder, which is the failure this resolves."
         (should (equal (json-serialize (funcall options nil))
                        "{\"carve\":{\"pdf\":{\"crv2pdfPath\":\"/opt/crv2pdf\"}}}"))))))
 
+(defmacro carve-lsp-test--with-configuration (default &rest body)
+  "Run BODY after setup, with DEFAULT as the Eglot workspace configuration."
+  (declare (indent 1))
+  `(let ((saved (default-value 'eglot-workspace-configuration))
+         (carve-lsp--other-configuration nil)
+         (carve-lsp-command (list "carve-lsp" "--stdio"))
+         (eglot-server-programs nil)
+         (carve-mode-hook nil))
+     (unwind-protect
+         (progn
+           (setq-default eglot-workspace-configuration ,default)
+           (carve-lsp-test--with-server ,@body))
+       (setq-default eglot-workspace-configuration saved))))
+
+(defun carve-lsp-test--sent-configuration (mode)
+  "Return the configuration Eglot would send to a server started for MODE."
+  (with-temp-buffer
+    (setq major-mode mode)
+    (let ((value (default-value 'eglot-workspace-configuration)))
+      (if (functionp value) (funcall value nil) value))))
+
+;; Eglot sends its workspace configuration right after the initialization
+;; options, and carve-lsp drops its settings when that has no `carve' section.
+(ert-deftest carve-lsp-settings-are-in-the-eglot-workspace-configuration ()
+  (skip-unless (require 'eglot nil t))
+  (let ((carve-lsp-settings '((severities . ((bare-html-tag . "off"))))))
+    (dolist (case `((nil . (:carve ,carve-lsp-settings))
+                    ((:other (:a 1)) . (:carve ,carve-lsp-settings :other (:a 1)))
+                    (((other . 1)) . ((:carve . ,carve-lsp-settings) (other . 1)))
+                    ((:carve (:x 1)) . (:carve (:x 1)))
+                    (((carve . 1)) . ((carve . 1)))))
+      (carve-lsp-test--with-configuration (car case)
+        ;; Twice: setup must not take its own value for the user's.
+        (carve-lsp-setup)
+        (carve-lsp-setup)
+        (should (equal (carve-lsp-test--sent-configuration 'carve-mode)
+                       (cdr case)))
+        (should (equal (carve-lsp-test--sent-configuration 'text-mode)
+                       (car case)))))
+    (carve-lsp-test--with-configuration (lambda (_server) '(:other 1))
+      (carve-lsp-setup)
+      (should (equal (carve-lsp-test--sent-configuration 'carve-mode)
+                     `(:carve ,carve-lsp-settings :other 1))))))
+
+(ert-deftest carve-lsp-without-settings-leaves-the-workspace-configuration ()
+  (skip-unless (require 'eglot nil t))
+  (let ((carve-lsp-settings nil))
+    (carve-lsp-test--with-configuration '(:other 1)
+      (carve-lsp-setup)
+      (should (equal (default-value 'eglot-workspace-configuration)
+                     '(:other 1))))))
+
 (ert-deftest carve-lsp-initialization-options-are-nil-without-settings ()
   (let ((carve-lsp-settings nil))
     (should-not (carve-lsp--initialization-options))))
