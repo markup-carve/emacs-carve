@@ -4611,8 +4611,8 @@ BOUND, MOVE, BACKWARD and LOOKING-AT as `outline-search-function' takes them."
   "Render the Carve text between START and END with the `carve' CLI.
 Output is shown in a `*Carve Output*' buffer, and what the tool reports goes
 to `*Carve Diagnostics*'.  In a buffer that visits a file, includes are read
-from the directory of that file.  When the tool is not installed, signal a
-user error instead of failing obscurely."
+from the directory of that file.  When the tool is not installed or fails,
+signal a user error."
   (interactive "r")
   (unless (carve--available-p)
     (user-error "The `%s' command was not found on PATH; cannot preview"
@@ -4641,8 +4641,8 @@ user error instead of failing obscurely."
                         diagnostics
                       out))
     (cond ((not (eq status 0))
-           (message "Carve preview failed (exit %s); see *Carve Diagnostics*"
-                    status))
+           (user-error "Carve preview failed (exit %s); see *Carve Diagnostics*"
+                       status))
           ((> (buffer-size diagnostics) 0)
            (message "Carve reported diagnostics; see *Carve Diagnostics*")))))
 
