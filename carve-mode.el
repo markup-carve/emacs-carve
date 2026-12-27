@@ -1089,18 +1089,22 @@ A heading runs on over lines indented past its marker (C2-B-154)."
     (let ((opener (rx (or (** 1 6 ?=) (** 1 6 ?#)) (one-or-more " ")
                       (not (in " \t\n"))))
           (indent most-positive-fixnum)
-          ;; An indented `>' below a heading is text of the heading.
-          (depth (and (looking-at "^>") (carve--quote-depth)))
+          (depth (carve--quote-depth))
+          (quote-column most-positive-fixnum)
           (more t)
           item heading)
       (while more
+        (let ((above (carve--quote-depth)))
+          ;; An indented `>' below a heading is text of the heading.
+          (when (< above depth) (setq indent quote-column depth above))
+          (when (> above depth) (setq more nil))
+          (setq quote-column (min quote-column (current-indentation))))
         (carve--fill-content)
         (let ((column (current-column))
               (start (point)))
           (carve--fill-content t)
           (cond
-           ((or (eolp) (and depth (/= depth (carve--quote-depth))))
-            (setq more nil))
+           ((or (eolp) (not more)) (setq more nil))
            ((and (looking-at opener) (< (current-column) indent))
             (setq more nil
                   heading (if (= (point) start)
@@ -1177,10 +1181,10 @@ It stands at column 0 below an item or a quote (C2-B-240 to C2-B-245)."
 Return (BREAKS COMMENTS . SPANS): the line starts where the text must not be
 joined, the starts of the lines holding a comment, and the (BEG . END) runs
 whose blanks are content or syntax."
-  (let ((open 0) breaks comments spans unclosed)
+  (let ((open 0) breaks comments spans)
     (save-excursion
       (goto-char beg)
-      (while (re-search-forward "[][\\`{%]" end t)
+      (while (re-search-forward "[][\\`{]" end t)
         (let ((pos (1- (point))) stop)
           (pcase (char-before)
             (?\\ (if (looking-at "[ \t]*\n")
@@ -1198,24 +1202,22 @@ whose blanks are content or syntax."
                    ;; blanks, and read on for a comment.
                    (when stop (push (cons pos stop) spans))
                    (setq stop nil)))
-            (?{ (let ((closer (cdr (assq (char-after) '((?% . "%}") (?# . "#}"))))))
-                  (cond
-                   ((save-excursion (goto-char pos)
-                                    (looking-at carve--marker-attribute-re))
-                    (unless (memq (char-before pos) '(nil ?\s ?\t ?\n))
-                      (setq stop (match-end 0))))
-                   ((or (null closer) (member closer unclosed)))
-                   ((not (search-forward closer end t))
-                    (push closer unclosed)))))
-            (_ (when (and (eq (char-after) ?%)
-                          (memq (char-before pos) '(nil ?\s ?\t ?\n)))
-                 (push (line-beginning-position) comments)
-                 (push (car comments) breaks)
-                 (forward-line 1)
-                 (push (point) breaks))))
+            (?{ (when (save-excursion
+                        (goto-char pos)
+                        (and (not (memq (char-before) '(nil ?\s ?\t ?\n)))
+                             (looking-at carve--marker-attribute-re)))
+                  (setq stop (match-end 0)))))
           (when stop
             (push (cons pos stop) spans)
-            (goto-char stop)))))
+            (goto-char stop))))
+      ;; Any line that may hold a comment stays as it is, wherever its `%%'
+      ;; stands: text joined to a comment is lost.
+      (goto-char beg)
+      (while (re-search-forward "\\(?:^\\|[ \t]\\)%%" end t)
+        (push (line-beginning-position) comments)
+        (push (car comments) breaks)
+        (forward-line 1)
+        (push (point) breaks)))
     (cons breaks (cons comments spans))))
 
 (defun carve--fill-protecting (spans justify)

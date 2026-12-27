@@ -1005,8 +1005,8 @@ At either indent, both passes treat percent signs as code through EOF."
     (should (equal (carve-test--fill "Hello %% hidden words\nworld\n" pos 16)
                    "Hello %% hidden words\nworld\n")))
   (should (equal (carve-test--fill "a\nb %% c\nd\ne\n" 11) "a\nb %% c\nd e\n"))
-  ;; In code and behind text a `%%' is no comment.
-  (should (equal (carve-test--fill "a `x %% y` b\nc\n" 1) "a `x %% y` b c\n"))
+  ;; The line stays even where the engine reads the `%%' as code.
+  (should (equal (carve-test--fill "a `x %% y` b\nc\n" 1) "a `x %% y` b\nc\n"))
   (should (equal (carve-test--fill "50%% off\nc\n" 1) "50%% off c\n")))
 
 (ert-deftest carve-test-fill-keeps-table-rows ()
@@ -2671,6 +2671,12 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
        '(("Read {% ` %} %% note\nKeep `this` visible.\n" "Read" 1
           "Read {% ` %} %% note\nKeep `this` visible.\n")
          ("= Heading\n> first\n> second\n" "first" 1 "= Heading\n> first second\n")
+         ("> = Heading\n    ordinary\n    text\n" "ordinary" 1
+          "> = Heading\n    ordinary text\n")
+         ("  = Heading\n  > first\n  > second\n" "first" 1
+          "  = Heading\n  > first second\n")
+         ("Read {title=\"{#\"} %% hi\nKeep `#}` visible.\n" "Read" 1
+          "Read {title=\"{#\"} %% hi\nKeep `#}` visible.\n")
          ("= Heading\n  > first\n  > second\n" "first" 1
           "= Heading\n  > first\n  > second\n")
          ("Read {#x {% #} %% hi\nKeep `%}` visible.\n" "Read" 1
