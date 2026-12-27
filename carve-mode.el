@@ -1132,7 +1132,7 @@ With MARKERS non-nil move behind the item markers as well."
 (defun carve--table-continuation-p ()
   "Non-nil when the line at point is a table continuation row (C2-B-175).
 Comment lines may stand between it and the table."
-  (save-excursion
+  (carve--save-widened
     (let ((row (rx "+" (zero-or-more not-newline) "|" (zero-or-more (in " \t"))
                    line-end))
           (tick (buffer-chars-modified-tick))
@@ -1144,18 +1144,25 @@ Comment lines may stand between it and the table."
       (carve--fill-content)
       (when (looking-at row)
         (while (eq known 'none)
-          (let ((start (line-beginning-position)))
+          (let* ((start (line-beginning-position))
+                 (more (looking-at row))
+                 (note (looking-at "%%\\(?:[^%]\\|$\\)")))
             (cond
+             ((not (or more note))
+              ;; The first row may follow the marker of its item.
+              (carve--fill-content t)
+              (setq known (and (eq (char-after) ?|)
+                               (= depth (how-many ">[ \t]" start (point)))
+                               (carve--table-row-end)
+                               t)))
              ((/= depth (carve--quote-depth)) (setq known nil))
-             ((looking-at row)
+             (more
               (setq known (gethash start (cdr carve--table-continuation-cache)
                                    'none))
-              (push start lines))
-             ((looking-at "%%\\(?:[^%]\\|$\\)"))
-             (t (carve--fill-content t)
-                (setq known (and (eq (char-after) ?|)
-                                 (carve--table-row-end)
-                                 t))))
+              (push start lines)
+              (and (eq known 'none)
+                   (not (carve--table-closing-pipe "[ \t]*$"))
+                   (setq known nil))))
             (when (eq known 'none)
               (if (zerop (forward-line -1))
                   (carve--fill-content)
@@ -2403,15 +2410,15 @@ renders nothing came back bold."
 
 (defconst carve--table-alignment-re
   (rx "{" (or (seq (in "<>~") (opt (in "^~v"))) (seq "?" (in "^~v")))
-      (opt " " (zero-or-more (not (in "{}|\n"))))
+      (opt (in " .#") (zero-or-more (not (in "{}|\n"))))
       "}")
   "A brace block that starts with a cell alignment.")
 
 (defconst carve--table-cell-blocks-re
-  (rx (zero-or-more (or (regexp carve--marker-attribute-re)
-                        (regexp carve--table-alignment-re)))
+  (rx (opt (regexp carve--table-alignment-re))
+      (zero-or-more (regexp carve--marker-attribute-re))
       (zero-or-more (in " \t")))
-  "The attribute and alignment blocks at the start of a cell.")
+  "The alignment and the attribute blocks at the start of a cell.")
 
 (defconst carve--table-cell-re
   (concat carve--table-cell-blocks-re "\\([<^]\\)[ \t]*|")
@@ -2432,20 +2439,24 @@ An escaped pipe and a pipe in a backtick run are cell content."
              (when close (goto-char (+ close len)))))))
     nil))
 
+(defun carve--table-closing-pipe (tail)
+  "Return the end of the first pipe after point's character before TAIL, or nil."
+  (save-excursion
+    (let ((eol (line-end-position)))
+      (forward-char 1)
+      (catch 'end
+        (while (carve--table-next-pipe eol)
+          (when (looking-at tail) (throw 'end (point))))))))
+
 (defun carve--table-row-end ()
   "Return the end of the last pipe of the table row at point, or nil.
 Point is on the first pipe, or on the `+\\=' of a continuation row."
-  (save-excursion
-    (let* ((eol (line-end-position))
-           (more (eq (char-after) ?+))
-           (tail (if more "[ \t]*$" carve--table-row-tail-re)))
-      (when (if more
-                (carve--table-continuation-p)
-              (looking-at carve--table-row-re))
-        (forward-char 1)
-        (catch 'end
-          (while (carve--table-next-pipe eol)
-            (when (looking-at tail) (throw 'end (point)))))))))
+  (let ((more (eq (char-after) ?+)))
+    (and (if more
+             (carve--table-continuation-p)
+           (looking-at carve--table-row-re))
+         (carve--table-closing-pipe
+          (if more "[ \t]*$" carve--table-row-tail-re)))))
 
 (defun carve--fontify-table-row (limit)
   "Search for a table row between point and LIMIT.

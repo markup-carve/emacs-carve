@@ -534,7 +534,8 @@ marker - and a tab does not separate (markup-carve/carve#525)."
                   ("| a | b |\n| ^ | < |\n" . "||||^||")
                   ("| a |\n+ ^ |\n" . "||+|")
                   ("| C |{# hello #} < |\n" . "|||")
-                  ("| C |{.r}{.s}< |\n" . "||<|")
+                  ("| C |{.r}{.s}< |\n" . "||<|") ("| C |{.r}{>}< |\n" . "|||")
+                  ("| C |{>.x}{.r}< |\n" . "||{>.x}<|")
                   ("| A | B |\n| a= ^ | < |\n" . "|||||<|")))
     (should (equal (carve-test--text-with-face (car case) 'carve-table-face)
                    (cdr case)))))
@@ -546,11 +547,22 @@ marker - and a tab does not separate (markup-carve/carve#525)."
                  "|||+||+|"))
   (dolist (case '(("| a \\|\n+ b |\n" . "") ("| A |\n> + B |\n" . "||")
                   ("| A |\n%% note\n+ B |\n" . "||+|")
+                  ("| A |\n+ x \\|\n%% note\n+ B |\n" . "||")
+                  ("- > | A |\n  > + B |\n" . "+|")
                   ("| A |\n\n+ B |\n" . "||")
                   ("| x | y |\n+ a |= b |\n" . "|||+||")
                   ("| x | y |\n+ a |{>} b |\n" . "|||+||")))
     (should (equal (carve-test--text-with-face (car case) 'carve-table-face)
                    (cdr case)))))
+
+(ert-deftest carve-test-table-continuation-ignores-the-narrowing ()
+  (with-temp-buffer
+    (insert "| A |\n+ B |\n")
+    (carve-mode)
+    (forward-line -1)
+    (save-restriction
+      (narrow-to-region (point) (point-max))
+      (should (carve--table-continuation-p)))))
 
 (ert-deftest carve-test-table-continuations-are-looked-up-once ()
   "Lines that only look like continuation rows do not reread each other."
