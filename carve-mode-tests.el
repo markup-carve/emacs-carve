@@ -2671,6 +2671,10 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
        '(("Read {% ` %} %% note\nKeep `this` visible.\n" "Read" 1
           "Read {% ` %} %% note\nKeep `this` visible.\n")
          ("= Heading\n> first\n> second\n" "first" 1 "= Heading\n> first second\n")
+         ("Read %% `\nKeep `a   b` ok\nnow\n" "Keep" 1
+          "Read %% `\nKeep `a   b` ok now\n")
+         ("Read {% ` %} then `a   b` ok\nnow\n" "Read" 1
+          "Read {% ` %} then `a   b` ok now\n")
          ("> = Heading\n    ordinary\n    text\n" "ordinary" 1
           "> = Heading\n    ordinary text\n")
          ("  = Heading\n  > first\n  > second\n" "first" 1

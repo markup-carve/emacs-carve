@@ -1181,10 +1181,10 @@ It stands at column 0 below an item or a quote (C2-B-240 to C2-B-245)."
 Return (BREAKS COMMENTS . SPANS): the line starts where the text must not be
 joined, the starts of the lines holding a comment, and the (BEG . END) runs
 whose blanks are content or syntax."
-  (let ((open 0) breaks comments spans)
+  (let ((open 0) breaks comments spans unclosed)
     (save-excursion
       (goto-char beg)
-      (while (re-search-forward "[][\\`{]" end t)
+      (while (re-search-forward "[][\\`{%]" end t)
         (let ((pos (1- (point))) stop)
           (pcase (char-before)
             (?\\ (if (looking-at "[ \t]*\n")
@@ -1202,11 +1202,19 @@ whose blanks are content or syntax."
                    ;; blanks, and read on for a comment.
                    (when stop (push (cons pos stop) spans))
                    (setq stop nil)))
-            (?{ (when (save-excursion
-                        (goto-char pos)
-                        (and (not (memq (char-before) '(nil ?\s ?\t ?\n)))
-                             (looking-at carve--marker-attribute-re)))
-                  (setq stop (match-end 0)))))
+            (?{ (let ((closer (cdr (assq (char-after) '((?% . "%}") (?# . "#}"))))))
+                  (cond
+                   ((save-excursion (goto-char pos)
+                                    (looking-at carve--marker-attribute-re))
+                    (if (memq (char-before pos) '(nil ?\s ?\t ?\n))
+                        (goto-char (match-end 0))
+                      (setq stop (match-end 0))))
+                   ((or (null closer) (member closer unclosed)))
+                   ((not (search-forward closer end t))
+                    (push closer unclosed)))))
+            (_ (when (and (eq (char-after) ?%)
+                          (memq (char-before pos) '(nil ?\s ?\t ?\n)))
+                 (goto-char (min end (line-end-position))))))
           (when stop
             (push (cons pos stop) spans)
             (goto-char stop))))

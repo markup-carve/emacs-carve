@@ -332,10 +332,10 @@ definition, and leaves headings, table rows and their `+` continuation rows,
 fences, container fences, a `+` that attaches a block, attribute lines, and code
 or comment block bodies alone. Every line in a line block (`::: |`) or a
 hard-break block (`::: \`) stays as it is, and so does a line with a `%%`
-comment, wherever the `%%` stands, in code as well. A line that ends in a hard break is not
-joined with the next one. Blanks inside inline code, a link destination or
-title, or a glued attribute block are neither squeezed nor used to wrap, so such
-a line can run past `fill-column`. Filling reads lines one at a time, so it also
+comment, wherever the `%%` stands, in code as well. A line that ends in a hard
+break is not joined with the next one. Blanks inside inline code, a link
+destination or title, or a glued attribute block are neither squeezed nor used
+to wrap, so such a line can run past `fill-column`. Filling reads lines one at a time, so it also
 stops at a heading-, quote- or attribute-shaped line that Carve 0.2 reads as a
 lazy line of the paragraph above.
 
