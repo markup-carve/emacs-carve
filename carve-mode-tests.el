@@ -2665,6 +2665,35 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
          (should asked)
          (should (equal (buffer-string) "unsaved\n")))))))
 
+(ert-deftest carve-test-fill-reads-comments-quotes-and-narrowing ()
+  (pcase-dolist
+      (`(,text ,at ,from ,want)
+       '(("Read {% ` %} %% note\nKeep `this` visible.\n" "Read" 1
+          "Read {% ` %} %% note\nKeep `this` visible.\n")
+         ("= Heading\n> first\n> second\n" "first" 1 "= Heading\n> first second\n")
+         ("Read `abc   def` here\nnow\n" "bc" 8 "Read `abc   def` here now\n")))
+    (with-temp-buffer
+      (insert text)
+      (carve-mode)
+      (narrow-to-region from (point-max))
+      (goto-char (point-min))
+      (search-forward at)
+      (backward-char)
+      (fill-paragraph)
+      (widen)
+      (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                     want)))))
+
+(ert-deftest carve-test-fill-restores-blanks-after-an-error ()
+  (with-temp-buffer
+    (insert "Read `one two` and `three four` now\nmore")
+    (carve-mode)
+    (put-text-property 16 19 'read-only t)
+    (goto-char (point-min))
+    (setq fill-column 20)
+    (should-error (fill-paragraph) :type 'text-read-only)
+    (should-not (string-match-p "[\1-\10]" (buffer-string)))))
+
 (provide 'carve-mode-tests)
 
 ;;; carve-mode-tests.el ends here

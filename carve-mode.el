@@ -1088,6 +1088,7 @@ A heading runs on over lines indented past its marker (C2-B-154)."
     (let ((opener (rx (or (** 1 6 ?=) (** 1 6 ?#)) (one-or-more " ")
                       (not (in " \t\n"))))
           (indent most-positive-fixnum)
+          (depth (carve--quote-depth))
           (more t)
           item heading)
       (while more
@@ -1096,7 +1097,7 @@ A heading runs on over lines indented past its marker (C2-B-154)."
               (start (point)))
           (carve--fill-content t)
           (cond
-           ((eolp) (setq more nil))
+           ((or (eolp) (/= depth (carve--quote-depth))) (setq more nil))
            ((and (looking-at opener) (< (current-column) indent))
             (setq more nil
                   heading (if (= (point) start)
@@ -1194,11 +1195,13 @@ whose blanks are content or syntax."
                    ;; blanks, and read on for a comment.
                    (when stop (push (cons pos stop) spans))
                    (setq stop nil)))
-            (?{ (when (save-excursion
-                        (goto-char pos)
-                        (and (not (memq (char-before) '(nil ?\s ?\t ?\n)))
-                             (looking-at carve--marker-attribute-re)))
-                  (setq stop (match-end 0))))
+            (?{ (if (eq (char-after) ?%)
+                    (search-forward "%}" end t)
+                  (when (save-excursion
+                          (goto-char pos)
+                          (and (not (memq (char-before) '(nil ?\s ?\t ?\n)))
+                               (looking-at carve--marker-attribute-re)))
+                    (setq stop (match-end 0)))))
             (_ (when (and (eq (char-after) ?%)
                           (memq (char-before pos) '(nil ?\s ?\t ?\n)))
                  (push (line-beginning-position) comments)
@@ -1241,8 +1244,10 @@ neither squeezed nor taken for a place to break."
           ;; Else every wrapped line has the syntax pass reread the paragraph.
           (let ((parse-sexp-lookup-properties nil))
             (fill-paragraph justify)))
-      (pcase-dolist (`(,blank . ,char) swaps)
-        (subst-char-in-region beg end char blank)))))
+      ;; Filling stops with an error at read-only text; the blanks must return.
+      (let ((inhibit-read-only t))
+        (pcase-dolist (`(,blank . ,char) swaps)
+          (subst-char-in-region beg end char blank))))))
 
 (defconst carve--fill-marker-re
   (rx (regexp carve--fence-prefix-re) (opt (in ":^") (one-or-more " ")))
@@ -1279,9 +1284,10 @@ neither squeezed nor taken for a place to break."
       (save-restriction
         (narrow-to-region (max beg (point-min)) (min end (point-max)))
         (carve--fill-protecting
-         (seq-filter (lambda (span) (and (<= (point-min) (car span))
-                                         (<= (cdr span) (point-max))))
-                     spans)
+         (cl-loop for (from . to) in spans
+                  for start = (max from (point-min))
+                  for stop = (min to (point-max))
+                  when (< start stop) collect (cons start stop))
          justify)))))
 
 (defun carve-fill-paragraph (&optional justify)
