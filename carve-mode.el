@@ -683,13 +683,13 @@ whether it is a lazy line of the text above."
                   (save-excursion (funcall inside))
                   (not (carve--metadata-closer-p))))
       (cond
-       (saved (setq state (car saved) label (cdr saved)))
+       (saved (setq state (car saved) label (cadr saved) resumed (nth 2 saved)))
        ((or (not (save-excursion (funcall inside))) (carve--metadata-closer-p))
         (forward-line 1)))
       (while (< (point) here)
         ;; Every line would make each edit clear as many records.
-        (when (and (zerop (% (setq steps (1+ steps)) 100)) (not resumed))
-          (carve--cache-replay (point) key (cons state label)))
+        (when (zerop (% (setq steps (1+ steps)) 100))
+          (carve--cache-replay (point) key (list state label resumed)))
         (save-excursion
           (funcall inside)
           (unless (carve--heading-goes-on-p label)
@@ -699,9 +699,8 @@ whether it is a lazy line of the text above."
                     ((or 'blank 'block) nil)
                     ('opener (cond ((memq state '(para list term)) state)
                                    ((looking-at "[ \t]*:: ") 'term)))
-                    ('comment (if (carve--region-marker-p)
-                                  (progn (setq resumed (or state resumed)) nil)
-                                state))
+                    ('comment (setq resumed (or state resumed))
+                              (and (not (carve--region-marker-p)) state))
                     ('marker (cond ((eq state 'para) 'para)
                                    ((looking-at carve--marker-term-re) 'term)
                                    (t 'list)))
@@ -709,20 +708,21 @@ whether it is a lazy line of the text above."
                     ('text (or state 'para))
                     ('indented (or state (and outside 'para)
                                    (and (not label) resumed))))
-                  resumed (and (not state) resumed))))
+                  ;; Only comment lines may stand between the two.
+                  resumed (and (eq (carve--line-kind) 'comment) resumed))))
         (forward-line 1))
       (funcall inside)
       (if (carve--heading-goes-on-p label) 'para state))))
 
 (defun carve--outdented-from-verbatim-p ()
-  "Non-nil when the line at point closes the fence of an item by its indent."
+  "Non-nil when the line at point follows the fence of an item, outdented."
   (and (not (memq (char-after) '(?\s ?\t)))
        (not (bobp))
-       (save-excursion
-         (forward-line -1)
-         (and (memq (char-after) '(?\s ?\t))
-              (carve--verbatim-region-at (point))
-              t))))
+       (let ((above (line-beginning-position 0)))
+         (and (memq (char-after above) '(?\s ?\t))
+              (progn (carve--verbatim-scan (point))
+                     (or (carve--opaque-start above)
+                         (carve--implicit-end-p above)))))))
 
 (defun carve--content-column ()
   "Return the column of the text at or after point, behind any quote marker."
