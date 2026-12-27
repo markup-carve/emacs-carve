@@ -4036,12 +4036,12 @@ to the end of its paragraph."
     (beginning-of-line)
     ;; Only a narrowed buffer starts inside a block.
     (let ((region (carve--verbatim-region-at (point))))
-      (when (and region (< (car region) (point))
-                 (not (carve--save-widened
-                        (goto-char (car region))
-                        (beginning-of-line)
-                        (looking-at carve--comment-fence-re))))
-        (carve--inert-percent (point) (min end (cdr region)))
+      (when (and region (< (car region) (point)))
+        (unless (carve--save-widened
+                  (goto-char (car region))
+                  (beginning-of-line)
+                  (looking-at carve--comment-fence-re))
+          (carve--inert-percent (point) (min end (cdr region))))
         (goto-char (min end (cdr region)))
         (forward-line 1)))
     (while (< (point) end)

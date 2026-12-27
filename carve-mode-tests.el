@@ -1057,12 +1057,14 @@ At either indent, both passes treat percent signs as code through EOF."
       (should-not (comment-p "code"))
       (should (comment-p "note"))))
   (with-temp-buffer
-    (insert "%%%\nfoo %% inner\n%%%\n")
+    (insert "%%%\nfoo %% inner\n%%%\n\n50%% code\n")
     (carve-mode)
     (narrow-to-region 5 (point-max))
     (goto-char (point-min))
     (search-forward "inner")
-    (should (nth 4 (syntax-ppss)))))
+    (should (nth 4 (syntax-ppss)))
+    (search-forward "code")
+    (should-not (nth 4 (syntax-ppss)))))
 
 (ert-deftest carve-test-fill-keeps-a-comment-in-a-narrowed-line ()
   (with-temp-buffer
