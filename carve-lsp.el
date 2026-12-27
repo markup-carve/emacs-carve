@@ -127,24 +127,35 @@ narrows them to one folder."
   (when carve-lsp-settings
     (list (cons 'carve carve-lsp-settings))))
 
-(defvar carve-lsp--other-configuration nil
-  "Default of `eglot-workspace-configuration' that setup found.")
+(defvar carve-lsp--workspace-function nil
+  "The default of `eglot-workspace-configuration' that setup installed last.")
 
-(defun carve-lsp--workspace-configuration (server)
-  "Return the Eglot workspace configuration for SERVER.
-For a Carve server that is the configuration found at setup, with
-`carve-lsp-settings' as its `carve' section unless it has one."
-  ;; Eglot calls this in the major mode the server was started for.
-  (let ((other (if (functionp carve-lsp--other-configuration)
-                   (funcall carve-lsp--other-configuration server)
-                 carve-lsp--other-configuration)))
-    (cond
-     ((not (and carve-lsp-settings (derived-mode-p 'carve-mode))) other)
-     ((consp (car other))
-      (if (or (assq 'carve other) (assq :carve other)) other
-        (cons (cons :carve carve-lsp-settings) other)))
-     ((plist-member other :carve) other)
-     (t (cons :carve (cons carve-lsp-settings other))))))
+(defun carve-lsp--add-settings (configuration)
+  "Return the Eglot CONFIGURATION with `carve-lsp-settings' as `carve' section.
+In other modes, or with a `carve' section already, return it unchanged."
+  ;; Eglot asks in the major mode the server was started for.
+  (cond
+   ((not (and carve-lsp-settings (derived-mode-p 'carve-mode))) configuration)
+   ((consp (car configuration))
+    (if (or (assq 'carve configuration) (assq :carve configuration)
+            (assoc "carve" configuration))
+        configuration
+      (cons (cons :carve carve-lsp-settings) configuration)))
+   ((plist-member configuration :carve) configuration)
+   (t (cons :carve (cons carve-lsp-settings configuration)))))
+
+(defun carve-lsp--install-settings ()
+  "Add `carve-lsp-settings' to the default of `eglot-workspace-configuration'."
+  (let ((other (default-value 'eglot-workspace-configuration)))
+    (unless (and other (eq other carve-lsp--workspace-function))
+      ;; Each call keeps the value it found: a value that wraps an earlier
+      ;; function must not be called from that same function.
+      (setq carve-lsp--workspace-function
+            (lambda (server)
+              (carve-lsp--add-settings
+               (if (functionp other) (funcall other server) other))))
+      (setq-default eglot-workspace-configuration
+                    carve-lsp--workspace-function))))
 
 (defun carve-lsp--register-eglot ()
   "Register the server with eglot.  Return non-nil on success."
@@ -165,14 +176,11 @@ For a Carve server that is the configuration found at setup, with
                                 eglot-server-programs)))
         ;; Eglot sends its workspace configuration right after it connects,
         ;; and an empty one resets what the initialization options set.
+        ;; Eglot before 1.9 cannot call a function for it.
         (when (and carve-lsp-settings
                    (boundp 'eglot-workspace-configuration)
-                   (not (eq (default-value 'eglot-workspace-configuration)
-                            #'carve-lsp--workspace-configuration)))
-          (setq carve-lsp--other-configuration
-                (default-value 'eglot-workspace-configuration))
-          (setq-default eglot-workspace-configuration
-                        #'carve-lsp--workspace-configuration))
+                   (fboundp 'eglot--workspace-configuration-plist))
+          (carve-lsp--install-settings))
         t))))
 
 (defun carve-lsp--register-lsp-mode ()

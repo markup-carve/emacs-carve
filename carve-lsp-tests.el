@@ -167,7 +167,7 @@ find-references to one folder, which is the failure this resolves."
   "Run BODY after setup, with DEFAULT as the Eglot workspace configuration."
   (declare (indent 1))
   `(let ((saved (default-value 'eglot-workspace-configuration))
-         (carve-lsp--other-configuration nil)
+         (carve-lsp--workspace-function nil)
          (carve-lsp-command (list "carve-lsp" "--stdio"))
          (eglot-server-programs nil)
          (carve-mode-hook nil))
@@ -193,7 +193,8 @@ find-references to one folder, which is the failure this resolves."
                     ((:other (:a 1)) . (:carve ,carve-lsp-settings :other (:a 1)))
                     (((other . 1)) . ((:carve . ,carve-lsp-settings) (other . 1)))
                     ((:carve (:x 1)) . (:carve (:x 1)))
-                    (((carve . 1)) . ((carve . 1)))))
+                    (((carve . 1)) . ((carve . 1)))
+                    ((("carve" . 1)) . (("carve" . 1)))))
       (carve-lsp-test--with-configuration (car case)
         ;; Twice: setup must not take its own value for the user's.
         (carve-lsp-setup)
@@ -206,6 +207,27 @@ find-references to one folder, which is the failure this resolves."
       (carve-lsp-setup)
       (should (equal (carve-lsp-test--sent-configuration 'carve-mode)
                      `(:carve ,carve-lsp-settings :other 1))))))
+
+(ert-deftest carve-lsp-setup-again-keeps-a-wrapped-workspace-configuration ()
+  (skip-unless (require 'eglot nil t))
+  (let ((carve-lsp-settings '((formatter . "carve"))))
+    (carve-lsp-test--with-configuration '(:other 1)
+      (carve-lsp-setup)
+      (let ((inner (default-value 'eglot-workspace-configuration)))
+        (setq-default eglot-workspace-configuration
+                      (lambda (server) (append '(:more 2) (funcall inner server)))))
+      (carve-lsp-setup)
+      (should (equal (carve-lsp-test--sent-configuration 'carve-mode)
+                     `(:more 2 :carve ,carve-lsp-settings :other 1))))))
+
+(ert-deftest carve-lsp-leaves-an-old-eglot-its-workspace-configuration ()
+  (skip-unless (require 'eglot nil t))
+  (let ((carve-lsp-settings '((formatter . "carve"))))
+    (carve-lsp-test--with-configuration '((:other . 1))
+      (cl-letf (((symbol-function 'eglot--workspace-configuration-plist) nil))
+        (carve-lsp-setup))
+      (should (equal (default-value 'eglot-workspace-configuration)
+                     '((:other . 1)))))))
 
 (ert-deftest carve-lsp-without-settings-leaves-the-workspace-configuration ()
   (skip-unless (require 'eglot nil t))
