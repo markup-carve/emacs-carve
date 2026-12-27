@@ -944,18 +944,31 @@ At either indent, both passes treat percent signs as code through EOF."
 
 ;;;; Editor audit (2026-10): fill, block context, labels, escapes, perf
 
-(defun carve-test--fill (text pos)
-  "Insert TEXT, run `fill-paragraph' at POS with `fill-column' 70, return it."
+(defun carve-test--fill (text pos &optional column)
+  "Insert TEXT, run `fill-paragraph' at POS with `fill-column' COLUMN or 70."
   (with-temp-buffer
     (insert text)
     (carve-mode)
-    (setq fill-column 70)
+    (setq fill-column (or column 70))
     (goto-char pos)
     (fill-paragraph)
     (buffer-string)))
 
+(defun carve-test--fill-line (text line)
+  "Fill at the start of zero-based LINE of TEXT and return the result."
+  (carve-test--fill text (with-temp-buffer
+                           (insert text)
+                           (goto-char (point-min))
+                           (forward-line line)
+                           (point))))
+
+(defun carve-test--fill-changes-nothing (text)
+  "Check that TEXT stays the same when it is filled at any line."
+  (dotimes (line (1- (length (split-string text "\n"))))
+    (should (equal (carve-test--fill-line text line) text))))
+
 (ert-deftest carve-test-fill-keeps-blocks-apart ()
-  "\\[fill-paragraph] fills prose and leaves every block line where it is."
+  "\\[fill-paragraph] fills prose and keeps every block line where it is."
   (dolist (case '(("- first item\n- second item\n" . 1)
                   ("# Heading\ntext after heading\n" . 12)
                   ("text\n# Heading\n" . 1)
@@ -983,6 +996,189 @@ At either indent, both passes treat percent signs as code through EOF."
                  "::: note\nbody one body two\n:::\n"))
   (should (equal (carve-test--fill "{.c}\ntext one\ntext two\n" 7)
                  "{.c}\ntext one text two\n")))
+
+(ert-deftest carve-test-fill-keeps-comment-lines ()
+  "A line with an inline comment is neither joined nor wrapped (C2-I-023)."
+  (dolist (pos '(1 20))
+    (should (equal (carve-test--fill "Hello %% hidden\nworld\n" pos)
+                   "Hello %% hidden\nworld\n"))
+    (should (equal (carve-test--fill "Hello %% hidden words\nworld\n" pos 16)
+                   "Hello %% hidden words\nworld\n")))
+  (should (equal (carve-test--fill "a\nb %% c\nd\ne\n" 11) "a\nb %% c\nd e\n"))
+  ;; The line stays even where the engine reads the `%%' as code.
+  (should (equal (carve-test--fill "a `x %% y` b\nc\n" 1) "a `x %% y` b\nc\n"))
+  (should (equal (carve-test--fill "50%% off\nc\n" 1) "50%% off c\n")))
+
+(ert-deftest carve-test-fill-keeps-table-rows ()
+  "Row attributes, row comments and continuation rows keep a row a row."
+  (dolist (text '("| A | B |{.r}\n| c | d |{.r}\n"
+                  "| A | B | {.r}{#i}\n| c | d |\n"
+                  "| A | B |{.r} %% note\n| c | d | %% note\n"
+                  "- | A | B |{.r}\n  | c | d |{.r}\n"
+                  "> | A | B |{.r}\n> | c | d |{.r}\n"
+                  "| A | B |\n+ a | b |\n+ more | c |\n"
+                  "- | A | B |{.r}\n  + a | b |\n  + c | d |\n"))
+    (carve-test--fill-changes-nothing text)))
+
+(ert-deftest carve-test-fill-keeps-code-spans ()
+  (should (equal (carve-test--fill "Shell `echo \"a   b\"` done.\n" 1)
+                 "Shell `echo \"a   b\"` done.\n"))
+  (should (equal (carve-test--fill "Shell `echo \"a   b\"` done.\n" 1 14)
+                 "Shell\n`echo \"a   b\"`\ndone.\n"))
+  (should (equal (carve-test--fill "one\ntwo ``a `  b`` $`c  d`\n" 1)
+                 "one two ``a `  b`` $`c  d`\n"))
+  ;; Without a partner the backtick is text, and the blanks squeeze.
+  (should (equal (carve-test--fill "one `two   three\n" 1) "one `two three\n")))
+
+(ert-deftest carve-test-fill-in-a-narrowed-buffer-reads-the-whole-one ()
+  "Filling fence text in a narrowed buffer keeps it, and the fence scan stays right."
+  (with-temp-buffer
+    (let ((text "= A\n\n```txt\nfoo\nbar\n```\n\n= B\n"))
+      (insert text)
+      (carve-mode)
+      (goto-char (point-min))
+      (search-forward "foo")
+      (narrow-to-region (line-beginning-position) (point-max))
+      (fill-paragraph)
+      (widen)
+      (should (equal (buffer-string) text))
+      (should (equal (mapcar #'car (carve--imenu-create-index)) '("A" "B"))))))
+
+(ert-deftest carve-test-syntax-pass-stays-inside-a-narrowed-buffer ()
+  (with-temp-buffer
+    (insert "```txt\nfoo %% code\nbar\n```\n\ntext %% note\n")
+    (carve-mode)
+    (goto-char (point-min))
+    (search-forward "foo")
+    (narrow-to-region (line-beginning-position) (point-max))
+    (cl-flet ((comment-p (word) (goto-char (point-min))
+                         (search-forward word)
+                         (nth 4 (syntax-ppss))))
+      (should-not (comment-p "code"))
+      (should (comment-p "note"))))
+  (with-temp-buffer
+    (insert "%%%\nfoo %% inner\n%%%\n\n50%% code\n")
+    (carve-mode)
+    (narrow-to-region 5 (point-max))
+    (goto-char (point-min))
+    (search-forward "inner")
+    (should (nth 4 (syntax-ppss)))
+    (search-forward "code")
+    (should-not (nth 4 (syntax-ppss)))))
+
+(ert-deftest carve-test-fill-keeps-a-comment-in-a-narrowed-line ()
+  (with-temp-buffer
+    (insert "Hello %% hidden text\n")
+    (carve-mode)
+    (setq fill-column 9)
+    (narrow-to-region 3 (point-max))
+    (goto-char 3)
+    (fill-paragraph)
+    (widen)
+    (should (equal (buffer-string) "Hello %% hidden text\n"))))
+
+(ert-deftest carve-test-fill-keeps-the-text-behind-its-marker ()
+  (should (equal (carve-test--fill "-{.one .two} `one two three` four\n" 1 17)
+                 "-{.one .two} `one two three`\n             four\n"))
+  (should (equal (carve-test--fill "![a](b)\n^ `one two three` four\n" 9 9)
+                 "![a](b)\n^ `one two three`\n  four\n"))
+  (should (equal (carve-test--fill "-   a something follows\n" 1 12)
+                 "- a\n    something\n    follows\n")))
+
+(ert-deftest carve-test-fill-reads-no-markup-of-the-block-above ()
+  (dolist (above '("- literal `\n" "= Head `\n" "```\nx\n```\n" "- open [\n"))
+    (let ((text (concat above "- Hello `a   b` more\n")))
+      (should (equal (carve-test--fill text (- (length text) 3)) text)))))
+
+(ert-deftest carve-test-fill-reads-a-link-that-starts-above ()
+  (let ((text "Read [hello\n- world](url \"keep me on one line\") more\n"))
+    (should (string-match-p "(url \"keep me on one line\")"
+                            (carve-test--fill text 14 20)))))
+
+(ert-deftest carve-test-fill-reads-a-comment-behind-an-escaped-bracket ()
+  (carve-test--fill-changes-nothing "\\[foo](xyz \"text %% comment\")\nsecond\n")
+  (carve-test--fill-changes-nothing "foo](xyz \"text %% comment\")\nsecond\n"))
+
+(ert-deftest carve-test-fill-in-a-narrowed-buffer-stays-inside-it ()
+  (with-temp-buffer
+    (insert "one\ntwo\nthree\nfour\n")
+    (carve-mode)
+    (narrow-to-region 5 15)
+    (goto-char 5)
+    (fill-paragraph)
+    (widen)
+    (should (equal (buffer-string) "one\ntwo three\nfour\n"))))
+
+(ert-deftest carve-test-fill-keeps-heading-text-apart ()
+  "A heading ends at a line that is not indented past its marker (C2-B-154)."
+  (dolist (text '("= Heading\n  details\nbody\n"
+                  "  = Head\nbody\n"
+                  "  = Head\n   more\n body\n"
+                  "- = H\n   more\n  body\n"
+                  "> = H\n>   more\n> body\n"))
+    (carve-test--fill-changes-nothing text))
+  (should (equal (carve-test--fill "= H\n  a\nb\nc\n" 9) "= H\n  a\nb c\n"))
+  ;; Below item text the line is no heading.
+  (should (equal (carve-test--fill "- item\n  = x\n" 1) "- item = x\n")))
+
+(ert-deftest carve-test-fill-keeps-an-attachment-plus ()
+  "A `+' at column 0 below an item or a quote attaches a block (C2-B-240)."
+  (dolist (text '("- Hello\n+\nworld\n" "> q\n+\nworld\n" "- a\nlazy\n+\nworld\n"
+                  "1. a\n+\n%% c\nworld\n"))
+    (dolist (line (number-sequence 0 2))
+      (should (equal (carve-test--fill-line text line)
+                     (if (equal text "- a\nlazy\n+\nworld\n")
+                         (if (< line 2) "- a lazy\n+\nworld\n" text)
+                       text)))))
+  (should (equal (carve-test--fill "- a\n+\nb\nc\n" 7) "- a\n+\nb c\n"))
+  ;; Anywhere else it is text.
+  (should (equal (carve-test--fill "para\n+\nworld\n" 1) "para + world\n"))
+  (should (equal (carve-test--fill ":: t\n: d\n+\nworld\n" 6) ":: t\n: d + world\n")))
+
+(ert-deftest carve-test-fill-keeps-hard-breaks ()
+  "A backslash at a line end keeps its line break (C2-I-102)."
+  (dolist (text '("Hello\\\nworld\n" "- Hello\\\n  world\n" "> Hello\\\n> world\n"))
+    (carve-test--fill-changes-nothing text))
+  (should (equal (carve-test--fill "a\nb\\\nc\nd\n" 1) "a b\\\nc\nd\n"))
+  (should (equal (carve-test--fill "a\nb\\\nc\nd\n" 6) "a\nb\\\nc d\n"))
+  (should (equal (carve-test--fill "Hello\\\\\nworld\n" 1) "Hello\\\\ world\n"))
+  ;; `\ ' is a no-break space, and a wrap there would make it a hard break.
+  (should (equal (carve-test--fill "one two\\ six\n" 1 9) "one\ntwo\\ six\n"))
+  ;; The text above the break still wraps below its marker.
+  (should (equal (carve-test--fill ":: t\n: one two\\\n  six\n" 6 9)
+                 ":: t\n: one\n  two\\\n  six\n")))
+
+(ert-deftest carve-test-fill-keeps-line-blocks-and-hard-break-blocks ()
+  (dolist (text '("::: |\nOne\nTwo\n:::\n" "::: \\\nOne\nTwo\n:::\n"
+                  "::: \\\n- a\n  b\n:::\n" "> ::: \\\n> a\n> b\n> :::\n"
+                  "- ::: |\n  a\n  b\n  :::\n"
+                  ":::: \\\n::: note\nx\ny\n:::\n::::\n"))
+    (carve-test--fill-changes-nothing text))
+  (should (equal (carve-test--fill "::: \\\na\n:::\nb\nc\n" 13) "::: \\\na\n:::\nb c\n")))
+
+(ert-deftest carve-test-fill-keeps-link-tails-and-attributes-on-a-line ()
+  "Only the text of a link may wrap (C2-I-069)."
+  (should (equal (carve-test--fill
+                  "An [important link](here \"A long title here\").\n" 1 20)
+                 "An [important\nlink](here \"A long title here\").\n"))
+  (should (equal (carve-test--fill "Some [text]{.one .two} here\n" 1 16)
+                 "Some\n[text]{.one .two}\nhere\n"))
+  ;; A marker is never left alone on its line.
+  (should (equal (carve-test--fill "- `one two three` four\n" 1 12)
+                 "- `one two three`\n  four\n")))
+
+(ert-deftest carve-test-fill-undoes-in-one-step ()
+  (with-temp-buffer
+    (let ((text "one `a  b`\ntwo\n"))
+      (insert text)
+      (carve-mode)
+      (setq fill-column 70)
+      (buffer-enable-undo)
+      (goto-char (point-min))
+      (fill-paragraph)
+      (should (equal (buffer-string) "one `a  b` two\n"))
+      (primitive-undo 1 buffer-undo-list)
+      (should (equal (buffer-string) text)))))
 
 (ert-deftest carve-test-fill-wraps-list-item-under-its-text ()
   (should (equal (carve-test--fill
@@ -2468,6 +2664,51 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
            (should-error (carve-import-file src) :type 'user-error))
          (should asked)
          (should (equal (buffer-string) "unsaved\n")))))))
+
+(ert-deftest carve-test-fill-reads-comments-quotes-and-narrowing ()
+  (pcase-dolist
+      (`(,text ,at ,from ,want)
+       '(("Read {% ` %} %% note\nKeep `this` visible.\n" "Read" 1
+          "Read {% ` %} %% note\nKeep `this` visible.\n")
+         ("= Heading\n> first\n> second\n" "first" 1 "= Heading\n> first second\n")
+         ("Read %% `\nKeep `a   b` ok\nnow\n" "Keep" 1
+          "Read %% `\nKeep `a   b` ok now\n")
+         ("Read {% ` %} then `a   b` ok\nnow\n" "Read" 1
+          "Read {% ` %} then `a   b` ok now\n")
+         ("> = Heading\n    ordinary\n    text\n" "ordinary" 1
+          "> = Heading\n    ordinary text\n")
+         ("  = Heading\n  > first\n  > second\n" "first" 1
+          "  = Heading\n  > first second\n")
+         ("Read {title=\"{#\"} %% hi\nKeep `#}` visible.\n" "Read" 1
+          "Read {title=\"{#\"} %% hi\nKeep `#}` visible.\n")
+         ("= Heading\n  > first\n  > second\n" "first" 1
+          "= Heading\n  > first\n  > second\n")
+         ("Read {#x {% #} %% hi\nKeep `%}` visible.\n" "Read" 1
+          "Read {#x {% #} %% hi\nKeep `%}` visible.\n")
+         ("Read {# test {% #} %% hi\nKeep `%}` visible.\n" "Read" 1
+          "Read {# test {% #} %% hi\nKeep `%}` visible.\n")
+         ("Read `abc   def` here\nnow\n" "bc" 8 "Read `abc   def` here now\n")))
+    (with-temp-buffer
+      (insert text)
+      (carve-mode)
+      (narrow-to-region from (point-max))
+      (goto-char (point-min))
+      (search-forward at)
+      (backward-char)
+      (fill-paragraph)
+      (widen)
+      (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                     want)))))
+
+(ert-deftest carve-test-fill-restores-blanks-after-an-error ()
+  (with-temp-buffer
+    (insert "Read `one two` and `three four` now\nmore")
+    (carve-mode)
+    (put-text-property 16 19 'read-only t)
+    (goto-char (point-min))
+    (setq fill-column 20)
+    (should-error (fill-paragraph) :type 'text-read-only)
+    (should-not (string-match-p "[\1-\10]" (buffer-string)))))
 
 (provide 'carve-mode-tests)
 
