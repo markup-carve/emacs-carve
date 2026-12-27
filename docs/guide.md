@@ -103,7 +103,7 @@ Carve to its output format:
 
 The rendered document goes to `*Carve Output*`, and what the CLI reports, such
 as escaped raw HTML, to `*Carve Diagnostics*`. When the CLI fails, the command
-stops with an error and shows `*Carve Diagnostics*`. In a buffer that visits a
+says so and shows `*Carve Diagnostics*` as well. In a buffer that visits a
 file, an include such as `{{ part.crv }}` is read from the directory of that file
 (`--include-root`).
 

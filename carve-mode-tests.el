@@ -2315,9 +2315,12 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
   (carve-test--with-stub-cli
    "echo 'carve: broken' >&2; exit 3"
    (lambda (_dir)
-     (should (equal (cadr (should-error (carve-test--preview "x\n")
-                                        :type 'user-error))
-                    "Carve preview failed (exit 3); see *Carve Diagnostics*"))
+     (let (said)
+       (cl-letf (((symbol-function 'message)
+                  (lambda (&rest args) (setq said (apply #'format args)))))
+         (carve-test--preview "x\n"))
+       (should (equal said
+                      "Carve preview failed (exit 3); see *Carve Diagnostics*")))
      (should (equal (with-current-buffer "*Carve Diagnostics*" (buffer-string))
                     "carve: broken\n")))))
 
