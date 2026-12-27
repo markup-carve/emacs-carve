@@ -4314,12 +4314,18 @@ re-propertized on demand, so END needs no widening."
 
 ;;;; Outline
 
+(defvar outline-heading-alist)
+
+(defconst carve--outline-heading-alist
+  (cl-loop for char in '(?= ?#)
+           nconc (cl-loop for level from 1 to 6
+                          collect (cons (concat (make-string level char) " ")
+                                        level)))
+  "The heading markers and their levels, for promoting and demoting.")
+
 (defun carve--outline-level ()
   "Return the level of the heading in the match data, its marker length."
-  (save-excursion
-    (goto-char (match-beginning 0))
-    (skip-chars-forward " \t")
-    (skip-chars-forward (string (char-after)))))
+  (- (match-end 0) (match-beginning 0) 1))
 
 (defun carve--outline-empty-p ()
   "Non-nil when the marker in the match data has no text behind it.
@@ -4535,9 +4541,11 @@ and a prefix argument prompts for FORMAT.  CLI errors are shown in the
   (setq-local comment-end "")
   (setq-local imenu-create-index-function #'carve--imenu-create-index)
   ;; Outline support keyed on headings: one to six `=' or `#' and a space,
-  ;; outside code and comment blocks.
+  ;; outside code and comment blocks.  Promoting replaces the whole match by
+  ;; that of another heading, so indented headings are left to Imenu.
   (setq-local outline-regexp
-              (rx (zero-or-more (in " \t")) (or (** 1 6 ?=) (** 1 6 ?#)) " "))
+              (rx (or (** 1 6 ?=) (** 1 6 ?#)) " "))
+  (setq-local outline-heading-alist carve--outline-heading-alist)
   (setq-local outline-level #'carve--outline-level)
   (when (boundp 'outline-search-function)
     (setq-local outline-search-function #'carve--outline-search))

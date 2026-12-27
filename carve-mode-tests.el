@@ -2761,7 +2761,8 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
       (should-not (carve-test--face-includes (carve-test--face-at src at) face)))))
 
 (defun carve-test--headings (text)
-  "Return the imenu labels of TEXT, checked against outline navigation."
+  "Return the imenu labels of TEXT, checked against outline navigation.
+Outline visits the headings at the start of a line."
   (with-temp-buffer
     (insert text)
     (carve-mode)
@@ -2773,8 +2774,10 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
         (while (progn (outline-next-heading) (not (eobp)))
           (push (line-number-at-pos) lines))
         (should (equal (nreverse lines)
-                       (mapcar (lambda (entry) (line-number-at-pos (cdr entry)))
-                               index))))
+                       (cl-loop for (_ . pos) in index
+                                when (save-excursion (goto-char pos)
+                                                     (zerop (current-indentation)))
+                                collect (line-number-at-pos pos)))))
       (mapcar #'car index))))
 
 (ert-deftest carve-test-headings-know-their-context ()
@@ -2869,23 +2872,21 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
     (forward-line -1)
     (should (eq (carve--paragraph-state t) 'para))))
 
-(ert-deftest carve-test-outline-promote-keeps-the-title ()
-  (with-temp-buffer
-    (insert "= Alpha\n\n== Bravo\n")
-    (carve-mode)
-    (outline-minor-mode 1)
-    (goto-char (point-min))
-    (search-forward "Bravo")
-    (outline-promote)
-    (should (equal (buffer-string) "= Alpha\n\n= Bravo\n"))))
-
-(ert-deftest carve-test-outline-level-ignores-the-indentation ()
-  (with-temp-buffer
-    (insert "  ### Sub\n")
-    (carve-mode)
-    (goto-char (point-min))
-    (should (looking-at outline-regexp))
-    (should (= (funcall outline-level) 3))))
+(ert-deftest carve-test-outline-changes-only-the-marker ()
+  (pcase-dolist
+      (`(,text ,command ,want)
+       '(("= Alpha\n\n== Bravo\n" outline-promote "= Alpha\n\n= Bravo\n")
+         ("== Bravo\n" outline-demote "=== Bravo\n")
+         ("### Bravo\n" outline-promote "## Bravo\n")
+         ("## Bravo\n" outline-demote "### Bravo\n")))
+    (with-temp-buffer
+      (insert text)
+      (carve-mode)
+      (outline-minor-mode 1)
+      (goto-char (point-min))
+      (search-forward "Bravo")
+      (call-interactively command)
+      (should (equal (buffer-string) want)))))
 
 (ert-deftest carve-test-lazy-heading-lines-stay-out-of-navigation ()
   "A heading-shaped lazy line is text in a quote, imenu and outline (U-001)."
