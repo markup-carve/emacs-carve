@@ -574,14 +574,16 @@ Column 0 only, and a marker holding an id defines nothing.")
       (zero-or-more (in " \t")) line-end)
   "A leaf extension line after its indent and container prefixes.")
 
-(defconst carve--table-row-re
+(defconst carve--table-row-tail-re
   (rx-to-string
-   `(seq "|" (zero-or-more not-newline) "|"
-         (opt (zero-or-more " ") (one-or-more ,carve--attribute-block-rx))
+   `(seq (opt (zero-or-more " ") (one-or-more ,carve--attribute-block-rx))
          (or (seq (zero-or-more (in " \t")) line-end)
-             (seq (one-or-more " ") "%%" (zero-or-more (not (in "|\n"))) line-end)))
-   t)
-  "A table row, with its row attributes and trailing comment (C2-B-166).")
+             (seq (one-or-more " ") "%%" (zero-or-more (not (in "|\n"))) line-end))))
+  "What may follow the last pipe of a table row (C2-B-166).")
+
+(defconst carve--table-row-re
+  (concat "|.*|" carve--table-row-tail-re)
+  "A table row, with its row attributes and trailing comment.")
 
 (defconst carve--block-line-re
   (rx (or (seq (or (** 1 6 ?=) (** 1 6 ?#)) (one-or-more " ") (not (in " \t\n")))
@@ -1124,18 +1126,26 @@ With MARKERS non-nil move behind the item markers as well."
     (goto-char (match-end 0)))
   (skip-chars-forward " \t"))
 
+(defvar-local carve--table-continuation-cache nil
+  "The last continuation row found, as (TICK . LINE-START).")
+
 (defun carve--table-continuation-p ()
   "Non-nil when the line at point is a table continuation row (C2-B-175)."
   (save-excursion
     (let ((row (rx "+" (zero-or-more not-newline) "|" (zero-or-more (in " \t"))
                    line-end))
+          (tick (buffer-chars-modified-tick))
+          (start (line-beginning-position))
           found)
       (carve--fill-content)
       (when (looking-at row)
-        (while (and (looking-at row) (zerop (forward-line -1)))
-          (setq found (save-excursion (carve--fill-content t)
-                                      (looking-at carve--table-row-re)))
+        (while (and (not found) (looking-at row) (zerop (forward-line -1)))
+          (setq found (or (equal carve--table-continuation-cache (cons tick (point)))
+                          (save-excursion (carve--fill-content t)
+                                          (looking-at carve--table-row-re))))
           (carve--fill-content)))
+      (when found
+        (setq carve--table-continuation-cache (cons tick start)))
       found)))
 
 (defun carve--heading-text-p ()
@@ -2299,9 +2309,8 @@ CHARACTER IN: the span ran from the SECOND backtick of the opener to the
 third of the closer, and a payload that reached either seam was coloured as
 markup.
 
-AN UNPARTNERED RUN IS A SPAN TO THE END OF ITS PARAGRAPH.  The engine renders
-`a \\=`x *b* y\\=' as `a <code>x *b* y</code>\\=', and the rest of the line
-was left live here, so an emphasis run after an unclosed backtick colored."
+AN UNPARTNERED RUN IS TEXT (C2-I-017), and the search goes on right after it:
+the engine renders `a \\=`x *b* y\\=' with a literal backtick and a bold run."
   (catch 'done
     (while (search-forward "`" limit t)
       (let* ((beg (1- (point)))
@@ -2329,8 +2338,8 @@ was left live here, so an emphasis run after an unclosed backtick colored."
                                 (min limit (line-end-position))
                               (carve--prose-end limit)))
                  (close (carve--closing-backtick-run open-end paragraph len))
-                 (end (if close (min limit (+ close len)) paragraph)))
-            (when (or close (not verse))
+                 (end (and close (min limit (+ close len)))))
+            (when close
               (goto-char end)
               (set-match-data (list beg end beg end))
               (throw 'done t))))))
@@ -2368,13 +2377,121 @@ renders nothing came back bold."
   "Search for a `{# ... #}\\=' editorial comment between point and LIMIT."
   (carve--fontify-delimited-run "{#" "#}" 1 limit))
 
+;;;; Table rows
+
+(defconst carve--table-line-re
+  (rx line-start (zero-or-more (in " \t"))
+      (zero-or-more ">" " " (zero-or-more (in " \t")))
+      (group (in "|+")))
+  "The start of a table row or a continuation row, after its quote markers.")
+
+(defconst carve--table-cell-re
+  (rx (opt "{" (zero-or-more (not (in "{}\n"))) "}")
+      (zero-or-more (in " \t")) (group (in "<^")) (zero-or-more (in " \t")) "|")
+  "A cell that holds nothing but a span marker, after its pipe.")
+
+(defconst carve--table-alignment-re
+  (rx "{" (or (seq (in "<>~") (opt (in "^~v"))) (seq "?" (in "^~v")))
+      (opt " " (zero-or-more (not (in "{}|\n"))))
+      "}")
+  "A brace block that starts with a cell alignment.")
+
+(defun carve--table-next-pipe (limit)
+  "Move past the next pipe before LIMIT that ends a cell; nil when none is left.
+An escaped pipe and a pipe in a backtick run are cell content."
+  (catch 'pipe
+    (while (re-search-forward "[\\`|]" limit t)
+      (pcase (char-before)
+        (?| (throw 'pipe (point)))
+        (?\\ (unless (zerop (skip-chars-forward "`" limit))
+               (backward-char 1))
+             (when (< (point) limit) (forward-char 1)))
+        (_ (let* ((len (1+ (skip-chars-forward "`" limit)))
+                  (close (carve--closing-backtick-run (point) limit len)))
+             (when close (goto-char (+ close len)))))))
+    nil))
+
+(defun carve--table-row-end ()
+  "Return the end of the last pipe of the table row at point, or nil.
+Point is on the first pipe, or on the `+\\=' of a continuation row."
+  (save-excursion
+    (let* ((eol (line-end-position))
+           (more (eq (char-after) ?+))
+           (tail (if more "[ \t]*$" carve--table-row-tail-re)))
+      (when (if more
+                (carve--table-continuation-p)
+              (looking-at carve--table-row-re))
+        (forward-char 1)
+        (catch 'end
+          (while (carve--table-next-pipe eol)
+            (when (looking-at tail) (throw 'end (point)))))))))
+
+(defun carve--fontify-table-row (limit)
+  "Search for a table row between point and LIMIT.
+Group 1 is the `+\\=' of a continuation row, group 2 runs to the last pipe."
+  (catch 'row
+    (while (re-search-forward carve--table-line-re limit t)
+      (let* ((beg (match-beginning 1))
+             (more (eq (char-after beg) ?+))
+             (end (save-match-data (carve--table-row-p))))
+        (if (not end)
+            (forward-line 1)
+          (set-match-data (list beg end (and more beg) (and more (1+ beg))
+                                (if more (1+ beg) beg) end))
+          (goto-char end)
+          (throw 'row t))))
+    nil))
+
+(defun carve--table-row-above-p ()
+  "Non-nil when the table row at point has a row above it, comments aside."
+  (save-excursion
+    (beginning-of-line)
+    (let ((depth (carve--quote-depth)) moved)
+      (while (and (setq moved (zerop (forward-line -1)))
+                  (looking-at "[ \t]*\\(?:> [ \t]*\\)*%%\\(?:[^%]\\|$\\)")))
+      (and moved
+           (= depth (carve--quote-depth))
+           (carve--table-row-p)))))
+
+(defun carve--table-span-p (pipe marker)
+  "Non-nil when MARKER, alone in the cell after PIPE, has a cell to merge with.
+A `<\\=' merges with the cell on its left, unless that one has merged with the
+cell above it, and a `^\\=' merges with the one above."
+  (save-excursion
+    (let ((raised (looking-back "[|}=][ \t]*\\^[ \t]*|=?" (line-beginning-position))))
+      (beginning-of-line)
+      (and (looking-at carve--table-line-re)
+           (eq (char-after (match-beginning 1)) ?|)
+           (if (eq marker ?<)
+               (and (< (match-beginning 1) pipe)
+                    (not (and raised (carve--table-row-above-p))))
+             (carve--table-row-above-p))))))
+
+(defun carve--fontify-table-mark (limit)
+  "Search for the next cell pipe of a table row between point and LIMIT.
+Group 1 is the pipe with its header mark and alignment, group 2 a lone span
+marker in the cell it opens."
+  (when (carve--table-next-pipe limit)
+    (let ((beg (1- (point))) span)
+      (when (< (point) limit)
+        (when (looking-at "=[ \t|<>?{~]")
+          (forward-char 1))
+        (when (and (looking-at carve--table-cell-re)
+                   (carve--table-span-p beg (char-after (match-beginning 1))))
+          (looking-at carve--table-cell-re)
+          (setq span (list (match-beginning 1) (match-end 1))))
+        (when (looking-at carve--table-alignment-re)
+          (goto-char (match-end 0))))
+      (set-match-data (append (list beg (point) beg (point)) span))
+      t)))
+
 ;; A bare delimiter never pairs across a link destination or an autolink
 ;; (PART 9 S9 E2a), so the bare emphasis rules step over both whole.
 
 (defun carve--link-tail-end (pos limit)
   "Return the end of a `(dest)\\=' or `(dest \"title\")\\=' tail at POS, or nil.
 Do not look past LIMIT.  Parentheses balance to any depth;
-`\\\\(\\=', `\\\\)\\=' and `\\\\\\\\\\=' are the only destination escapes, and a
+`\\\\(\\=', `\\\\)\\=' and `\\=' are the only destination escapes, and a
 title is one space away."
   (save-excursion
     (goto-char pos)
@@ -2424,7 +2541,7 @@ Do not look past LIMIT."
               (let* ((beg (point))
                      (len (progn (skip-chars-forward "`" limit) (- (point) beg)))
                      (end (carve--closing-backtick-run (point) limit len)))
-                (goto-char (if end (+ end len) limit))))
+                (when end (goto-char (+ end len)))))
              ((eq c ?\[) (setq depth (1+ depth)) (forward-char 1))
              ((eq c ?\])
               (if (= depth 0) (setq close (point))
@@ -3075,23 +3192,18 @@ Without one the line is paragraph text, inside a quote or out of it."
      (1 'carve-attribute-face))
 
     ;; Table.
-    ;; The pipes, the header marker `|=' and a cell's alignment, on a table
-    ;; row only: a line that opens with a pipe and ends in one, at the top
-    ;; level or inside a quote.  A `|' in prose (`a | b') or a row with no
-    ;; closing pipe is text.  Alignment leads a glued brace block (`|={>}',
-    ;; `|{~v .x}'); the bare 0.1 prefix (`|=>') is cell text in 0.2 (U-056).
-    (,(rx line-start (zero-or-more (in " \t"))
-          (zero-or-more ">" " " (zero-or-more (in " \t")))
-          (group "|" (zero-or-more not-newline) "|")
-          (zero-or-more (in " \t")) line-end)
-     (,(rx (group "|" (opt "=")
-                  (opt "{" (or (seq (in "<>~") (opt (in "^~v")))
-                               (seq "?" (in "^~v")))
-                       (opt " " (zero-or-more (not (in "{}|\n"))))
-                       "}")))
-      (progn (goto-char (match-beginning 1)) (match-end 1))
+    ;; The pipes, the header marker `|=', a cell's alignment and a lone span
+    ;; marker, on a row or a continuation row only.  A `|' in prose (`a | b')
+    ;; or a row with no closing pipe is text.  Alignment leads a glued brace
+    ;; block (`|={>}', `|{~v .x}'); the bare 0.1 prefix (`|=>') is cell text in
+    ;; 0.2 (U-056).
+    (carve--fontify-table-row
+     (1 'carve-table-face nil t)
+     (carve--fontify-table-mark
+      (progn (goto-char (match-beginning 2)) (match-end 2))
       nil
-      (1 'carve-table-face)))
+      (1 'carve-table-face)
+      (2 'carve-table-face nil t)))
 
     ;; Blockquote markers and caption lines.
     ;;
@@ -3231,16 +3343,6 @@ Without one the line is paragraph text, inside a quote or out of it."
              (or (seq (one-or-more " ") (not (in " \t\n"))) "{"))
         limit))
      (1 'carve-list-marker-face))
-
-    ;; A TABLE CONTINUATION ROW: `+' then cells, ending in a pipe.
-    ;;
-    ;; `continuation_row = '+', table_cell, {'|', table_cell}, '|', newline`.
-    ;; It merges into the cell above it, so its marker is table punctuation
-    ;; rather than a list marker - which is what it used to take, from the
-    ;; bullet rule above.
-    (,(rx line-start (zero-or-more (in " \t")) (group "+")
-          (zero-or-more not-newline) "|" (zero-or-more (in " \t")) line-end)
-     (1 'carve-table-face))
 
     ;; Definition list: :: term  /  :  definition
     ((lambda (limit)
@@ -3416,9 +3518,8 @@ Without one the line is paragraph text, inside a quote or out of it."
 
     ;; Code span.
     ;; The inline `code` run.  A matcher rather than a regexp because the
-    ;; pairing is a run of N backticks against a run of exactly N, and because
-    ;; an unpartnered run reaches to the end of its paragraph - neither of
-    ;; which an Emacs regexp can say (markup-carve/emacs-carve#21).
+    ;; pairing is a run of N backticks against a run of exactly N, which an
+    ;; Emacs regexp cannot say (markup-carve/emacs-carve#21).
     (carve--fontify-code-span
      (1 'carve-code-face keep))
 
@@ -3833,19 +3934,16 @@ holds a literal backtick pair."
   "Point is on the first backtick of a run; protect its payload and step over it.
 A backtick run is verbatim - a code span, an inline literal, a math run or a
 raw inline - and the spec says so in as many words: code spans protect their
-content, and `%%\\=' inside one is literal.  An UNPARTNERED run is a span to the
-end of its PARAGRAPH, which is LIMIT here, so its tail is protected rather
-than left live.  In verse, unmatched runs stay literal on their own line."
+content, and `%%\\=' inside one is literal.  An UNPARTNERED run is text, so what
+follows it stays live.  LIMIT is the end of the paragraph; in verse a run
+closes on its own line."
   (let* ((beg (point))
          (open-end (progn (skip-chars-forward "`" limit) (point)))
          (len (- open-end beg))
          (verse (save-match-data (carve--owning-line-block beg)))
          (stop (if verse (min limit (line-end-position)) limit))
          (close (carve--closing-backtick-run open-end stop len)))
-    (if (not close)
-        (unless verse
-          (carve--inert-percent open-end limit)
-          (goto-char limit))
+    (when close
       (carve--inert-percent open-end close)
       (goto-char (min limit (+ close len))))))
 
@@ -4090,22 +4188,65 @@ ASK takes the replay state of a quote level and the indentation behind it."
       (zero-or-more (in " \t")) (regexp carve--div-start-re))
   "A div that interrupts prose at an active prefix (C2-B-119).")
 
+(defvar-local carve--table-row-cache nil
+  "The quoted rows looked at so far, as (TICK . TABLE of line start to flag).")
+
+(defun carve--table-row-p ()
+  "Return the end of the last pipe when point is on a table row.
+A continuation row counts as well, a quoted row on a lazy line does not.  No
+inline run crosses the end of a row."
+  (save-excursion
+    (beginning-of-line)
+    (when (looking-at carve--table-line-re)
+      (let* ((start (point))
+             (pipe (match-beginning 1))
+             (end (save-excursion (goto-char pipe) (carve--table-row-end)))
+             (tick (buffer-chars-modified-tick)))
+        (when (and end (> (carve--quote-depth) 0))
+          (unless (eq tick (car carve--table-row-cache))
+            (setq carve--table-row-cache (cons tick (make-hash-table))))
+          (let ((known (gethash start (cdr carve--table-row-cache))))
+            (unless known
+              (setq known (if (carve--active-prefix-p) 'row 'text))
+              (puthash start known (cdr carve--table-row-cache)))
+            (when (eq known 'text) (setq end nil))))
+        end))))
+
+(defvar-local carve--prose-end-cache nil
+  "The last prose run found, as ((TICK POINT-MIN LIMIT) BEG . END).")
+
 (defun carve--prose-end (limit)
   "The end of the prose run starting at point, bounded by LIMIT.
 A blank line ends it because an inline run does not cross one, and a
-fence-shaped line ends it because a fence opens a block wherever it stands."
+fence-shaped line ends it because a fence opens a block wherever it stands.
+A table row is a run of its own.  The answer is kept for the next construct in
+the same run, so a long paragraph is not walked once per construct."
+  (let ((key (list (buffer-chars-modified-tick) (point-min) limit)))
+    (unless (and (equal key (car carve--prose-end-cache))
+                 (<= (cadr carve--prose-end-cache) (point))
+                 (< (point) (cddr carve--prose-end-cache)))
+      (setq carve--prose-end-cache
+            (cons key (cons (line-beginning-position)
+                            (carve--find-prose-end limit)))))
+    (cddr carve--prose-end-cache)))
+
+(defun carve--find-prose-end (limit)
+  "Walk from the line at point to the end of its prose run, up to LIMIT."
   (save-excursion
-    (forward-line 1)
-    (while (and (< (point) limit)
-                (not (looking-at carve--blank-line-re))
-                (not (and (looking-at carve--verbatim-fence-re)
-                          (carve--fence-line-opens-p)))
-                (not (and (looking-at carve--div-boundary-re)
-                          (carve--active-prefix-p)))
-                (not (and (looking-at carve--comment-fence-re)
-                          (carve--active-prefix-p)))
-                (not (carve--metadata-end)))
-      (forward-line 1))
+    (let ((row (carve--table-row-p)))
+      (forward-line 1)
+      (while (and (not row)
+                  (< (point) limit)
+                  (not (looking-at carve--blank-line-re))
+                  (not (and (looking-at carve--verbatim-fence-re)
+                            (carve--fence-line-opens-p)))
+                  (not (and (looking-at carve--div-boundary-re)
+                            (carve--active-prefix-p)))
+                  (not (and (looking-at carve--comment-fence-re)
+                            (carve--active-prefix-p)))
+                  (not (carve--table-row-p))
+                  (not (carve--metadata-end)))
+        (forward-line 1)))
     (min (point) limit)))
 
 (defun carve--syntax-propertize (start end)
@@ -4187,8 +4328,8 @@ change, so a keystroke does not walk the buffer from the top again."
 Bound to `font-lock-beg\\=' and `font-lock-end\\=', the way this hook is called,
 and returns non-nil when it moved either.
 
-WHY.  Three matchers here are multi-line - a backtick run with no partner, a
-`{% ... %}\\=' comment and a `{# ... #}\\=' one all reach the end of their
+WHY.  Three matchers here are multi-line - a backtick run, a `{% ... %}\\='
+comment and a `{# ... #}\\=' one may all close on a later line of their
 paragraph - and font-lock hands a matcher a CHUNK of the buffer, not the whole
 of it.  A chunk that starts inside a run has no opener to find, so the payload
 would be fontified as ordinary markup; a chunk that ends before the closer
@@ -4206,7 +4347,8 @@ every one of them its opener and its closer."
       ;; after a closed block came back as code.  Walking past it lands on the
       ;; block's opener instead, and the matcher pairs the two and moves on.
       (while (and (not (bobp))
-                  (not (looking-at carve--blank-line-re)))
+                  (not (looking-at carve--blank-line-re))
+                  (not (carve--table-row-p)))
         (forward-line -1))
       (when (< (point) font-lock-beg)
         (setq font-lock-beg (point)
@@ -4250,9 +4392,16 @@ every one of them its opener and its closer."
   "Widen START back to the block it sits in; return (START . END) or nil.
 The pass needs block state, and the cached fence scan supplies it: a START
 inside a code or comment block moves to that block's opener, any other START
-to the first line of its paragraph.  Everything after a change is
-re-propertized on demand, so END needs no widening."
-  (let ((new (save-excursion
+to the first line of its paragraph.  END moves to the end of its paragraph,
+where the closer of a backtick run may be."
+  (let ((stop (save-excursion
+                (goto-char (max start (1- end)))
+                (beginning-of-line)
+                (if (or (looking-at carve--blank-line-re)
+                        (carve--verbatim-region-at (point)))
+                    end
+                  (max end (carve--prose-end (point-max))))))
+        (new (save-excursion
                (goto-char start)
                (beginning-of-line)
                (let ((region (carve--verbatim-region-at (point))))
@@ -4260,14 +4409,15 @@ re-propertized on demand, so END needs no widening."
                   (region (car region))
                   (t
                    (while (and (not (bobp))
-                               (not (looking-at carve--blank-line-re)))
+                               (not (looking-at carve--blank-line-re))
+                               (not (carve--table-row-p)))
                      (forward-line -1))
                    (let ((inside (carve--verbatim-region-at (point))))
                      (if inside (car inside) (point)))))))))
     ;; The scan reads the whole buffer, so a block may start before a narrowing.
     (setq new (max new (point-min)))
-    (when (< new start)
-      (cons new end))))
+    (when (or (< new start) (> stop end))
+      (cons (min new start) stop))))
 
 ;;;; Syntax table
 
