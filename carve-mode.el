@@ -674,7 +674,7 @@ whether it is a lazy line of the text above."
                               (progn (goto-char (match-end 0))
                                      (not (eolp))))
                        (not (looking-at carve--blank-line-re)))))
-           (key (list 'text prefix))
+           (key (list 'text prefix (and outside t)))
            (steps 0)
            state label saved)
       (while (and (not (setq saved (carve--cached-replay (point) key)))
@@ -702,13 +702,22 @@ whether it is a lazy line of the text above."
                     ('marker (cond ((eq state 'para) 'para)
                                    ((looking-at carve--marker-term-re) 'term)
                                    (t 'list)))
-                    ('caption (or state (and (not (carve--caption-position-p))
-                                             'para)))
+                    ('caption state)
                     ('text (or state 'para))
                     ('indented (or state (and outside 'para)))))))
         (forward-line 1))
       (funcall inside)
       (if (carve--heading-goes-on-p label) 'para state))))
+
+(defun carve--content-column ()
+  "Return the column of the text at or after point, behind any quote marker."
+  (save-excursion
+    (skip-chars-forward " \t")
+    (let ((column (carve--source-column)))
+      (skip-chars-backward " \t")
+      (if (eq (char-before) ?>)
+          (- column (carve--source-column) 1)
+        column))))
 
 (defun carve--heading-column ()
   "Return the column of the heading marker that opens the content at point."
@@ -716,7 +725,7 @@ whether it is a lazy line of the text above."
     (skip-chars-forward " \t")
     (and (looking-at (rx (or (** 1 6 ?=) (** 1 6 ?#)) (one-or-more " ")
                          (not (in " \t\n"))))
-         (current-column))))
+         (carve--content-column))))
 
 (defun carve--heading-goes-on-p (label)
   "Non-nil when the line at point is text of a heading marked at column LABEL.
@@ -725,7 +734,7 @@ That is a line indented past the marker (C2-B-154), or a comment."
        (save-excursion
          (let ((kind (carve--line-kind)))
            (skip-chars-forward " \t")
-           (and (or (> (current-column) label) (eq kind 'comment))
+           (and (or (> (carve--content-column) label) (eq kind 'comment))
                 (not (eq kind 'block))
                 (not (carve--region-marker-p))
                 ;; An indented heading may stand in a list item, where a
@@ -4312,19 +4321,28 @@ re-propertized on demand, so END needs no widening."
     (skip-chars-forward " \t")
     (skip-chars-forward (string (char-after)))))
 
+(defun carve--outline-empty-p ()
+  "Non-nil when the marker in the match data has no text behind it.
+`outline-regexp' cannot ask: Outline replaces its whole match."
+  (save-excursion
+    (goto-char (match-end 0))
+    (looking-at "[ \t]*$")))
+
 (defun carve--outline-search (&optional bound move backward looking-at)
   "Find the next outline heading, skipping code and comment blocks.
 BOUND, MOVE, BACKWARD and LOOKING-AT as `outline-search-function' takes them."
   (if looking-at
       (and (looking-at outline-regexp)
-           (save-match-data (not (or (carve--verbatim-region-at (point))
+           (save-match-data (not (or (carve--outline-empty-p)
+                                     (carve--verbatim-region-at (point))
                                      (carve--lazy-heading-p (point))))))
     (let ((start (point)) found)
       (while (and (not found)
                   (if backward
                       (re-search-backward (concat "^" outline-regexp) bound t)
                     (re-search-forward (concat "^" outline-regexp) bound t)))
-        (unless (save-match-data (or (carve--verbatim-region-at (match-beginning 0))
+        (unless (save-match-data (or (carve--outline-empty-p)
+                                     (carve--verbatim-region-at (match-beginning 0))
                                      (carve--lazy-heading-p (match-beginning 0))))
           (setq found t)))
       (unless found
@@ -4519,8 +4537,7 @@ and a prefix argument prompts for FORMAT.  CLI errors are shown in the
   ;; Outline support keyed on headings: one to six `=' or `#' and a space,
   ;; outside code and comment blocks.
   (setq-local outline-regexp
-              (rx (zero-or-more (in " \t")) (or (** 1 6 ?=) (** 1 6 ?#))
-                  (one-or-more " ") (not (in " \t\n"))))
+              (rx (zero-or-more (in " \t")) (or (** 1 6 ?=) (** 1 6 ?#)) " "))
   (setq-local outline-level #'carve--outline-level)
   (when (boundp 'outline-search-function)
     (setq-local outline-search-function #'carve--outline-search))

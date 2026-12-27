@@ -2791,7 +2791,8 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
          ("= A\n  %% #region x\n  = B\n" "A" "B")
          ("= A\n%% note\n  = B\n" "A")
          ("= A\n= B\n" "A" "B")
-         ("^ text\n= A\n")
+         ("| a |\n%% note\n^ cap\n= A\n" "A")
+         ("    = A\n\t= B\n" "A" "B")
          ("| a |\n^ caption\n= A\n" "A")
          ("= Head\n\n= \n\n  == Sub\n\n= End\n" "Head" " Sub" "End")))
     (should (equal (carve-test--headings text) want)))
@@ -2851,6 +2852,32 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
                     nil t nil "-Q" "--batch"
                     "-l" (locate-library "carve-mode") "--eval" script)
       (should (equal (buffer-string) "7")))))
+
+(ert-deftest carve-test-quoted-heading-ignores-the-quote-indentation ()
+  (should (carve-test--face-includes
+           (carve-test--face-at "> = First\n  > = Second\n" "Second")
+           'carve-heading-face)))
+
+(ert-deftest carve-test-paragraph-state-is-kept-per-reading ()
+  "A walk through the same lines from outside the quote has its own record."
+  (with-temp-buffer
+    (dotimes (_ 99) (insert "  prose\n"))
+    (insert "%% note\n%% note\n> quote\n= fake\n")
+    (carve-mode)
+    (forward-line -1)
+    (carve--paragraph-state)
+    (forward-line -1)
+    (should (eq (carve--paragraph-state t) 'para))))
+
+(ert-deftest carve-test-outline-promote-keeps-the-title ()
+  (with-temp-buffer
+    (insert "= Alpha\n\n== Bravo\n")
+    (carve-mode)
+    (outline-minor-mode 1)
+    (goto-char (point-min))
+    (search-forward "Bravo")
+    (outline-promote)
+    (should (equal (buffer-string) "= Alpha\n\n= Bravo\n"))))
 
 (ert-deftest carve-test-outline-level-ignores-the-indentation ()
   (with-temp-buffer
