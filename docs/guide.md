@@ -102,10 +102,10 @@ Carve to its output format:
 - `C-c C-r` (`carve-compile-region`) renders the active region.
 
 The rendered document goes to `*Carve Output*`, and what the CLI reports, such
-as escaped raw HTML, to `*Carve Diagnostics*`. When the CLI fails, the command
-says so and shows `*Carve Diagnostics*` as well. In a buffer that visits a
-file, an include such as `{{ part.crv }}` is read from the directory of that file
-(`--include-root`).
+as an include that is not found, to `*Carve Diagnostics*`. When the CLI fails,
+the command says so, and shows `*Carve Diagnostics*` if there is no output. In a
+buffer that visits a file, an include such as `{{ part.crv }}` is read from the
+directory of that file (`--include-root`).
 
 The mode loads and works fully without the CLI; the preview commands simply
 report that the tool is missing. Set `carve-command` to point at a specific

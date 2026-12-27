@@ -4031,6 +4031,7 @@ user error instead of failing obscurely."
         (out (get-buffer-create "*Carve Output*"))
         (diagnostics (get-buffer-create "*Carve Diagnostics*"))
         (errfile (make-temp-file "carve-preview"))
+        (inhibit-read-only t)
         status)
     (unwind-protect
         (progn
@@ -4044,9 +4045,10 @@ user error instead of failing obscurely."
             (erase-buffer)
             (insert-file-contents errfile)))
       (delete-file errfile))
-    (display-buffer out)
+    (display-buffer (if (and (not (eq status 0)) (zerop (buffer-size out)))
+                        diagnostics
+                      out))
     (cond ((not (eq status 0))
-           (display-buffer diagnostics)
            (message "Carve preview failed (exit %s); see *Carve Diagnostics*"
                     status))
           ((> (buffer-size diagnostics) 0)

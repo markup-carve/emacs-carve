@@ -2311,6 +2311,29 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
    (lambda (_dir)
      (should (equal (carve-test--preview "y\n") '("<p>y</p>\n" . ""))))))
 
+(ert-deftest carve-test-preview-shows-the-output-of-a-failed-run ()
+  (dolist (case '(("echo part; exit 1" . "*Carve Output*")
+                  ("echo broken >&2; exit 1" . "*Carve Diagnostics*")))
+    (carve-test--with-stub-cli
+     (car case)
+     (lambda (_dir)
+       (let (shown)
+         (cl-letf (((symbol-function 'display-buffer)
+                    (lambda (buffer &rest _) (push (buffer-name buffer) shown))))
+           (carve-test--preview "x\n"))
+         (should (equal shown (list (cdr case)))))))))
+
+(ert-deftest carve-test-preview-refreshes-read-only-buffers ()
+  (dolist (name '("*Carve Output*" "*Carve Diagnostics*"))
+    (with-current-buffer (get-buffer-create name) (setq buffer-read-only t)))
+  (unwind-protect
+      (carve-test--with-stub-cli
+       "echo ok; echo note >&2"
+       (lambda (_dir)
+         (should (equal (carve-test--preview "x\n") '("ok\n" . "note\n")))))
+    (dolist (name '("*Carve Output*" "*Carve Diagnostics*"))
+      (with-current-buffer name (setq buffer-read-only nil)))))
+
 (ert-deftest carve-test-preview-reports-a-failure ()
   (carve-test--with-stub-cli
    "echo 'carve: broken' >&2; exit 3"
