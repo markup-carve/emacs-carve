@@ -2493,16 +2493,25 @@ Group 1 is the `+\\=' of a continuation row, group 2 runs to the last pipe."
           (throw 'row t))))
     nil))
 
+(defvar-local carve--table-above-cache nil
+  "The last answer of `carve--table-row-above-p', as (KEY . ANSWER).")
+
 (defun carve--table-row-above-p ()
   "Non-nil when the table row at point has a row above it, comments aside."
   (save-excursion
     (beginning-of-line)
-    (let ((depth (carve--quote-depth)) moved)
-      (while (and (setq moved (zerop (forward-line -1)))
-                  (looking-at "[ \t]*\\(?:> [ \t]*\\)*%%\\(?:[^%]\\|$\\)")))
-      (and moved
-           (= depth (carve--quote-depth))
-           (carve--table-row-p)))))
+    (let ((key (list (buffer-chars-modified-tick) (point-min) (point)))
+          (depth (carve--quote-depth))
+          moved)
+      (unless (equal key (car carve--table-above-cache))
+        (while (and (setq moved (zerop (forward-line -1)))
+                    (looking-at
+                     "[ \t]*\\(?:> [ \t]*\\)*%%\\(?:[^%]\\|$\\)")))
+        (setq carve--table-above-cache
+              (cons key (and moved
+                             (= depth (carve--quote-depth))
+                             (carve--table-row-p)))))
+      (cdr carve--table-above-cache))))
 
 (defun carve--table-span-p (pipe marker)
   "Non-nil when MARKER, alone in the cell after PIPE, has a cell to merge with.
