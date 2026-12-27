@@ -2700,6 +2700,11 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
       (should (equal (buffer-substring-no-properties (point-min) (point-max))
                      want)))))
 
+(ert-deftest carve-test-fill-keeps-continued-headings ()
+  (dolist (pos '(7 11))
+    (should (equal (carve-test--fill "= A\n  = B\nbody\n" pos)
+                   "= A\n  = B\nbody\n"))))
+
 (ert-deftest carve-test-fill-restores-blanks-after-an-error ()
   (with-temp-buffer
     (insert "Read `one two` and `three four` now\nmore")
@@ -2794,6 +2799,8 @@ Outline visits the headings at the start of a line."
          ("= A\n  %% #region x\n  = B\n" "A" "B")
          ("= A\n%% note\n  = B\n" "A")
          ("= A\n= B\n" "A" "B")
+         ("Intro\n%% #region demo\n  prose\n= Not one\n%% #endregion\n")
+         ("- ```txt\n  data\n  data\n= End\n" "End")
          ("| a |\n%% note\n^ cap\n= A\n" "A")
          ("    = A\n\t= B\n" "A" "B")
          ("| a |\n^ caption\n= A\n" "A")
