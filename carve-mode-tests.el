@@ -1044,6 +1044,36 @@ At either indent, both passes treat percent signs as code through EOF."
       (should (equal (buffer-string) text))
       (should (equal (mapcar #'car (carve--imenu-create-index)) '("A" "B"))))))
 
+(ert-deftest carve-test-syntax-pass-stays-inside-a-narrowed-buffer ()
+  (with-temp-buffer
+    (insert "```txt\nfoo\nbar\n```\n")
+    (carve-mode)
+    (goto-char (point-min))
+    (search-forward "foo")
+    (narrow-to-region (line-beginning-position) (point-max))
+    (should (syntax-ppss (point-max)))))
+
+(ert-deftest carve-test-fill-keeps-a-comment-in-a-narrowed-line ()
+  (with-temp-buffer
+    (insert "Hello %% hidden text\n")
+    (carve-mode)
+    (setq fill-column 9)
+    (narrow-to-region 3 (point-max))
+    (goto-char 3)
+    (fill-paragraph)
+    (widen)
+    (should (equal (buffer-string) "Hello %% hidden text\n"))))
+
+(ert-deftest carve-test-fill-keeps-the-text-behind-its-marker ()
+  (should (equal (carve-test--fill "-{.one .two} `one two three` four\n" 1 17)
+                 "-{.one .two} `one two three`\n             four\n"))
+  (should (equal (carve-test--fill "![a](b)\n^ `one two three` four\n" 9 9)
+                 "![a](b)\n^ `one two three`\n  four\n")))
+
+(ert-deftest carve-test-fill-reads-a-comment-behind-an-escaped-bracket ()
+  (carve-test--fill-changes-nothing "\\[foo](xyz \"text %% comment\")\nsecond\n")
+  (carve-test--fill-changes-nothing "foo](xyz \"text %% comment\")\nsecond\n"))
+
 (ert-deftest carve-test-fill-in-a-narrowed-buffer-stays-inside-it ()
   (with-temp-buffer
     (insert "one\ntwo\nthree\nfour\n")

@@ -1173,10 +1173,10 @@ It stands at column 0 below an item or a quote (C2-B-240 to C2-B-245)."
 Return (BREAKS COMMENTS . SPANS): the line starts where the text must not be
 joined, the starts of the lines holding a comment, and the (BEG . END) runs
 whose blanks are content or syntax."
-  (let (breaks comments spans)
+  (let ((open 0) breaks comments spans)
     (save-excursion
       (goto-char beg)
-      (while (re-search-forward "[]\\`{%]" end t)
+      (while (re-search-forward "[][\\`{%]" end t)
         (let ((pos (1- (point))) stop)
           (pcase (char-before)
             (?\\ (if (looking-at "[ \t]*\n")
@@ -1186,7 +1186,10 @@ whose blanks are content or syntax."
                 (let* ((len (- (point) pos))
                        (close (carve--closing-backtick-run (point) end len)))
                   (setq stop (and close (+ close len)))))
-            (?\] (setq stop (carve--link-tail-end (point) end)))
+            (?\[ (setq open (1+ open)))
+            (?\] (when (> open 0)
+                   (setq open (1- open)
+                         stop (carve--link-tail-end (point) end))))
             (?{ (when (save-excursion
                         (goto-char pos)
                         (and (not (memq (char-before) '(nil ?\s ?\t ?\n)))
@@ -1237,6 +1240,10 @@ neither squeezed nor taken for a place to break."
       (pcase-dolist (`(,blank . ,char) swaps)
         (subst-char-in-region beg end char blank)))))
 
+(defconst carve--fill-marker-re
+  (rx (regexp carve--fence-prefix-re) (opt (in ":^") (one-or-more " ")))
+  "The markers in front of the text of a line, a caption marker included.")
+
 (defun carve--fill-behind-marker-p ()
   "Non-nil when only quote and item markers stand before point on its line."
   (let ((pos (point)))
@@ -1249,9 +1256,15 @@ neither squeezed nor taken for a place to break."
   (pcase-let* ((`(,beg . ,end) (carve--save-widened (carve--fill-lines)))
                (`(,breaks ,comments . ,spans)
                 (carve--save-widened (carve--fill-scan beg end)))
-               (line (line-beginning-position))
+               (line (carve--save-widened (line-beginning-position)))
+               ;; Read before the blanks in a marker's attributes are masked.
+               (text (carve--save-widened
+                       (goto-char beg)
+                       (if (looking-at carve--fill-marker-re) (match-end 0) beg)))
                (fill-nobreak-predicate
-                (cons #'carve--fill-behind-marker-p fill-nobreak-predicate))
+                (cons (lambda () (or (<= (point) text)
+                                     (carve--fill-behind-marker-p)))
+                      fill-nobreak-predicate))
                (fill-paragraph-function nil))
     (unless (memq line comments)
       (dolist (pos breaks)
@@ -4154,6 +4167,8 @@ re-propertized on demand, so END needs no widening."
                      (forward-line -1))
                    (let ((inside (carve--verbatim-region-at (point))))
                      (if inside (car inside) (point)))))))))
+    ;; The scan reads the whole buffer, so a block may start before a narrowing.
+    (setq new (max new (point-min)))
     (when (< new start)
       (cons new end))))
 
