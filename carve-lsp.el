@@ -73,6 +73,7 @@
 ;; Without these the byte-compiler warns about a free variable on a branch that
 ;; only ever runs when the client that defines it is loaded.
 (defvar eglot-server-programs)
+(defvar eglot-workspace-configuration)
 (defvar lsp-language-id-configuration)
 
 (defgroup carve-lsp nil
@@ -89,7 +90,8 @@ exactly `carve-lsp'; `--stdio' is how it speaks."
 
 (defcustom carve-lsp-settings nil
   "Settings sent to the server under the `carve' section.
-An alist, serialized as JSON and passed as LSP initialization options.
+An alist, serialized as JSON and passed as LSP initialization options and,
+with Eglot, in the default value of `eglot-workspace-configuration'.
 See the carve-lsp README for the keys - `formatter', `severities', the
 include-resolution options and `pdf'.  Set it before `carve-lsp-setup'."
   :type '(alist :key-type symbol :value-type sexp)
@@ -125,6 +127,36 @@ narrows them to one folder."
   (when carve-lsp-settings
     (list (cons 'carve carve-lsp-settings))))
 
+(defvar carve-lsp--workspace-function nil
+  "The default of `eglot-workspace-configuration' that setup installed last.")
+
+(defun carve-lsp--add-settings (configuration)
+  "Return the Eglot CONFIGURATION with `carve-lsp-settings' as `carve' section.
+In other modes, or with a `carve' section already, return it unchanged."
+  ;; Eglot asks in the major mode the server was started for.
+  (cond
+   ((not (and carve-lsp-settings (derived-mode-p 'carve-mode))) configuration)
+   ((consp (car configuration))
+    (if (or (assq 'carve configuration) (assq :carve configuration)
+            (assoc "carve" configuration))
+        configuration
+      (cons (cons :carve carve-lsp-settings) configuration)))
+   ((plist-member configuration :carve) configuration)
+   (t (cons :carve (cons carve-lsp-settings configuration)))))
+
+(defun carve-lsp--install-settings ()
+  "Add `carve-lsp-settings' to the default of `eglot-workspace-configuration'."
+  (let ((other (default-value 'eglot-workspace-configuration)))
+    (unless (and other (eq other carve-lsp--workspace-function))
+      ;; Each call keeps the value it found: a value that wraps an earlier
+      ;; function must not be called from that same function.
+      (setq carve-lsp--workspace-function
+            (lambda (server)
+              (carve-lsp--add-settings
+               (if (functionp other) (funcall other server) other))))
+      (setq-default eglot-workspace-configuration
+                    carve-lsp--workspace-function))))
+
 (defun carve-lsp--register-eglot ()
   "Register the server with eglot.  Return non-nil on success."
   (when (require 'eglot nil t)
@@ -142,6 +174,13 @@ narrows them to one folder."
               (cons entry
                     (seq-remove (lambda (pair) (eq (car-safe pair) 'carve-mode))
                                 eglot-server-programs)))
+        ;; Eglot sends its workspace configuration right after it connects,
+        ;; and an empty one resets what the initialization options set.
+        ;; Eglot before 1.9 cannot call a function for it.
+        (when (and carve-lsp-settings
+                   (boundp 'eglot-workspace-configuration)
+                   (fboundp 'eglot--workspace-configuration-plist))
+          (carve-lsp--install-settings))
         t))))
 
 (defun carve-lsp--register-lsp-mode ()
