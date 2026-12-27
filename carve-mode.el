@@ -1175,12 +1175,7 @@ joined, the starts of the lines holding a comment, and the (BEG . END) runs
 whose blanks are content or syntax."
   (let ((open 0) breaks comments spans)
     (save-excursion
-      ;; A bracket or backtick above BEG may close inside.
       (goto-char beg)
-      (while (and (zerop (forward-line -1))
-                  (not (looking-at carve--blank-line-re))
-                  (not (looking-at (concat carve--quote-prefix-re "$")))
-                  (not (carve--verbatim-region-at (point)))))
       (while (re-search-forward "[][\\`{%]" end t)
         (let ((pos (1- (point))) stop)
           (pcase (char-before)
@@ -1192,9 +1187,13 @@ whose blanks are content or syntax."
                        (close (carve--closing-backtick-run (point) end len)))
                   (setq stop (and close (+ close len)))))
             (?\[ (setq open (1+ open)))
-            (?\] (when (> open 0)
-                   (setq open (1- open)
-                         stop (carve--link-tail-end (point) end))))
+            (?\] (setq stop (carve--link-tail-end (point) end))
+                 (if (> open 0)
+                     (setq open (1- open))
+                   ;; The label may start above BEG, or this is text: keep the
+                   ;; blanks, and read on for a comment.
+                   (when stop (push (cons pos stop) spans))
+                   (setq stop nil)))
             (?{ (when (save-excursion
                         (goto-char pos)
                         (and (not (memq (char-before) '(nil ?\s ?\t ?\n)))
@@ -1280,11 +1279,9 @@ neither squeezed nor taken for a place to break."
       (save-restriction
         (narrow-to-region (max beg (point-min)) (min end (point-max)))
         (carve--fill-protecting
-         (delq nil
-               (mapcar (lambda (span)
-                         (and (< (point-min) (cdr span) (1+ (point-max)))
-                              (cons (max (point-min) (car span)) (cdr span))))
-                       spans))
+         (seq-filter (lambda (span) (and (<= (point-min) (car span))
+                                         (<= (cdr span) (point-max))))
+                     spans)
          justify)))))
 
 (defun carve-fill-paragraph (&optional justify)
@@ -4039,7 +4036,11 @@ to the end of its paragraph."
     (beginning-of-line)
     ;; Only a narrowed buffer starts inside a block.
     (let ((region (carve--verbatim-region-at (point))))
-      (when (and region (< (car region) (point)))
+      (when (and region (< (car region) (point))
+                 (not (carve--save-widened
+                        (goto-char (car region))
+                        (beginning-of-line)
+                        (looking-at carve--comment-fence-re))))
         (carve--inert-percent (point) (min end (cdr region)))
         (goto-char (min end (cdr region)))
         (forward-line 1)))

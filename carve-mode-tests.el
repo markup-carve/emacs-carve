@@ -1055,7 +1055,14 @@ At either indent, both passes treat percent signs as code through EOF."
                          (search-forward word)
                          (nth 4 (syntax-ppss))))
       (should-not (comment-p "code"))
-      (should (comment-p "note")))))
+      (should (comment-p "note"))))
+  (with-temp-buffer
+    (insert "%%%\nfoo %% inner\n%%%\n")
+    (carve-mode)
+    (narrow-to-region 5 (point-max))
+    (goto-char (point-min))
+    (search-forward "inner")
+    (should (nth 4 (syntax-ppss)))))
 
 (ert-deftest carve-test-fill-keeps-a-comment-in-a-narrowed-line ()
   (with-temp-buffer
@@ -1075,6 +1082,11 @@ At either indent, both passes treat percent signs as code through EOF."
                  "![a](b)\n^ `one two three`\n  four\n"))
   (should (equal (carve-test--fill "-   a something follows\n" 1 12)
                  "- a\n    something\n    follows\n")))
+
+(ert-deftest carve-test-fill-reads-no-markup-of-the-block-above ()
+  (dolist (above '("- literal `\n" "= Head `\n" "```\nx\n```\n" "- open [\n"))
+    (let ((text (concat above "- Hello `a   b` more\n")))
+      (should (equal (carve-test--fill text (- (length text) 3)) text)))))
 
 (ert-deftest carve-test-fill-reads-a-link-that-starts-above ()
   (let ((text "Read [hello\n- world](url \"keep me on one line\") more\n"))
