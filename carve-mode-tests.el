@@ -1046,12 +1046,16 @@ At either indent, both passes treat percent signs as code through EOF."
 
 (ert-deftest carve-test-syntax-pass-stays-inside-a-narrowed-buffer ()
   (with-temp-buffer
-    (insert "```txt\nfoo\nbar\n```\n")
+    (insert "```txt\nfoo %% code\nbar\n```\n\ntext %% note\n")
     (carve-mode)
     (goto-char (point-min))
     (search-forward "foo")
     (narrow-to-region (line-beginning-position) (point-max))
-    (should (syntax-ppss (point-max)))))
+    (cl-flet ((comment-p (word) (goto-char (point-min))
+                         (search-forward word)
+                         (nth 4 (syntax-ppss))))
+      (should-not (comment-p "code"))
+      (should (comment-p "note")))))
 
 (ert-deftest carve-test-fill-keeps-a-comment-in-a-narrowed-line ()
   (with-temp-buffer
@@ -1068,7 +1072,14 @@ At either indent, both passes treat percent signs as code through EOF."
   (should (equal (carve-test--fill "-{.one .two} `one two three` four\n" 1 17)
                  "-{.one .two} `one two three`\n             four\n"))
   (should (equal (carve-test--fill "![a](b)\n^ `one two three` four\n" 9 9)
-                 "![a](b)\n^ `one two three`\n  four\n")))
+                 "![a](b)\n^ `one two three`\n  four\n"))
+  (should (equal (carve-test--fill "-   a something follows\n" 1 12)
+                 "- a\n    something\n    follows\n")))
+
+(ert-deftest carve-test-fill-reads-a-link-that-starts-above ()
+  (let ((text "Read [hello\n- world](url \"keep me on one line\") more\n"))
+    (should (string-match-p "(url \"keep me on one line\")"
+                            (carve-test--fill text 14 20)))))
 
 (ert-deftest carve-test-fill-reads-a-comment-behind-an-escaped-bracket ()
   (carve-test--fill-changes-nothing "\\[foo](xyz \"text %% comment\")\nsecond\n")
