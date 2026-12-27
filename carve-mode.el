@@ -60,6 +60,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'outline)
 (require 'rx)
 (require 'seq)
 (require 'subr-x)
@@ -650,11 +651,13 @@ OUTSIDE is as `carve--paragraph-state' takes it."
 `list' is the text of a list item, `term' that of a term or description,
 `para' a paragraph, nil none of them.
 A paragraph opens on an unindented text line and holds marker, caption and
-block-opener lines; an interrupter or a blank line ends it.  A marker after
-a list item, or after the item's lazy continuation, opens the next item
-instead.  Inside a quote the walk reads the lines behind the same markers;
-with OUTSIDE non-nil it reads the lines as they stand, which is how a quote
-line asks whether it is a lazy line of the text above."
+block-opener lines; an interrupter, a region marker or a blank line ends it.
+A marker after a list item, or after the item's lazy continuation, opens the
+next item instead.  A line indented past the marker of the heading above is
+text of that heading, and counts as `para'.
+Inside a quote the walk reads the lines behind the same markers; with OUTSIDE
+non-nil it reads the lines as they stand, which is how a quote line asks
+whether it is a lazy line of the text above."
   (carve--save-widened
     (beginning-of-line)
     (let* ((prefix (and (not outside)
@@ -671,33 +674,63 @@ line asks whether it is a lazy line of the text above."
                               (progn (goto-char (match-end 0))
                                      (not (eolp))))
                        (not (looking-at carve--blank-line-re)))))
+           (key (list 'text prefix))
            (steps 0)
-           state)
-      (while (and (< steps 200) (zerop (forward-line -1))
+           state label saved)
+      (while (and (not (setq saved (carve--cached-replay (point) key)))
+                  (zerop (forward-line -1))
                   (save-excursion (funcall inside))
-                  (not (carve--metadata-closer-p)))
-        (setq steps (1+ steps)))
+                  (not (carve--metadata-closer-p))))
       (cond
-       ((>= steps 200) (goto-char here))
+       (saved (setq state (car saved) label (cdr saved)))
        ((or (not (save-excursion (funcall inside))) (carve--metadata-closer-p))
         (forward-line 1)))
       (while (< (point) here)
+        ;; Every line would make each edit clear as many records.
+        (when (zerop (% (setq steps (1+ steps)) 100))
+          (carve--cache-replay (point) key (cons state label)))
         (save-excursion
           (funcall inside)
-          (setq state
-                (pcase (carve--line-kind)
-                  ((or 'blank 'block) nil)
-                  ('opener (cond ((memq state '(para list term)) state)
-                                 ((looking-at "[ \t]*:: ") 'term)))
-                  ('comment state)
-                  ('marker (cond ((eq state 'para) 'para)
-                                 ((looking-at carve--marker-term-re) 'term)
-                                 (t 'list)))
-                  ('caption state)
-                  ('text (or state 'para))
-                  ('indented (or state (and outside 'para))))))
+          (unless (carve--heading-goes-on-p label)
+            (setq label (and (not state) (carve--heading-column))
+                  state
+                  (pcase (carve--line-kind)
+                    ((or 'blank 'block) nil)
+                    ('opener (cond ((memq state '(para list term)) state)
+                                   ((looking-at "[ \t]*:: ") 'term)))
+                    ('comment (and (not (carve--region-marker-p)) state))
+                    ('marker (cond ((eq state 'para) 'para)
+                                   ((looking-at carve--marker-term-re) 'term)
+                                   (t 'list)))
+                    ('caption (or state (and (not (carve--caption-position-p))
+                                             'para)))
+                    ('text (or state 'para))
+                    ('indented (or state (and outside 'para)))))))
         (forward-line 1))
-      state)))
+      (funcall inside)
+      (if (carve--heading-goes-on-p label) 'para state))))
+
+(defun carve--heading-column ()
+  "Return the column of the heading marker that opens the content at point."
+  (save-excursion
+    (skip-chars-forward " \t")
+    (and (looking-at (rx (or (** 1 6 ?=) (** 1 6 ?#)) (one-or-more " ")
+                         (not (in " \t\n"))))
+         (current-column))))
+
+(defun carve--heading-goes-on-p (label)
+  "Non-nil when the line at point is text of a heading marked at column LABEL.
+That is a line indented past the marker (C2-B-154), or a comment."
+  (and label
+       (save-excursion
+         (let ((kind (carve--line-kind)))
+           (skip-chars-forward " \t")
+           (and (or (> (current-column) label) (eq kind 'comment))
+                (not (eq kind 'block))
+                (not (carve--region-marker-p))
+                ;; An indented heading may stand in a list item, where a
+                ;; marker below it opens another item.
+                (not (and (eq kind 'marker) (> label 0))))))))
 
 (defun carve--fontify-name (sigil limit)
   "Search for a mention or tag with SIGIL between point and LIMIT."
@@ -1378,6 +1411,10 @@ is filled behind its markers."
   (let ((line (and carve--host-lines (gethash pos carve--host-lines))))
     (and line (cdr (assoc host (carve--host-line-states line))))))
 
+(defun carve--cache-replay (pos host state)
+  "Record the replay STATE at POS for HOST."
+  (push (cons host state) (carve--host-line-states (carve--host-line-at pos))))
+
 (defun carve--invalidate-hosts (beg _end)
   "Invalidate the suffix from BEG while old line positions are still valid."
   (when (and carve--host-lines (> (hash-table-count carve--host-lines) 0))
@@ -1569,7 +1606,7 @@ A div is ((SIZE . HARD) . BODY), HARD non-nil for a hard-break container."
   "Recognize a structural region marker under C2-B-217."
   (let ((case-fold-search nil))
     (looking-at
-     (rx "%%" (* (in " \t")) "#"
+     (rx (* (in " \t")) "%%" (* (in " \t")) "#"
          (or (seq "region" (+ (in " \t")) (in "a-zA-Z_") (* (in "a-zA-Z0-9_-")))
              (seq "endregion" (opt (+ (in " \t")) (in "a-zA-Z_") (* (in "a-zA-Z0-9_-")))))
          (* (in " \t")) line-end))))
@@ -1651,7 +1688,7 @@ A div is ((SIZE . HARD) . BODY), HARD non-nil for a hard-break container."
           (setq state (carve--with-paragraph state nil)))
         (goto-char (cdr line))
         (forward-line 1)
-        (push (cons host state) (carve--host-line-states (carve--host-line-at (point)))))
+        (carve--cache-replay (point) host state))
       state)))
 
 (defun carve--matching-body (pad bodies)
@@ -4248,13 +4285,17 @@ re-propertized on demand, so END needs no widening."
 
 (defun carve--imenu-create-index ()
   "Build an imenu index of Carve headings."
-  (let ((index '()))
+  (let (index regions)
     (save-excursion
       (goto-char (point-min))
+      (carve--verbatim-scan (point-max))
+      (setq regions (reverse carve--verbatim-cache))
       (while (re-search-forward carve--heading-re nil t)
+        (while (and regions (<= (cdar regions) (match-beginning 0)))
+          (pop regions))
         ;; Skip a heading inside a code or comment block, and a heading-shaped
         ;; lazy line of the text above it (U-001).
-        (unless (or (carve--verbatim-region-at (match-beginning 0))
+        (unless (or (and regions (<= (caar regions) (match-beginning 0)))
                     (save-match-data (carve--lazy-heading-p (match-beginning 0))))
           (let* ((level (length (match-string 1)))
                  (text (string-trim (match-string-no-properties 3)))
@@ -4263,6 +4304,13 @@ re-propertized on demand, so END needs no widening."
     (nreverse index)))
 
 ;;;; Outline
+
+(defun carve--outline-level ()
+  "Return the level of the heading in the match data, its marker length."
+  (save-excursion
+    (goto-char (match-beginning 0))
+    (skip-chars-forward " \t")
+    (skip-chars-forward (string (char-after)))))
 
 (defun carve--outline-search (&optional bound move backward looking-at)
   "Find the next outline heading, skipping code and comment blocks.
@@ -4470,8 +4518,10 @@ and a prefix argument prompts for FORMAT.  CLI errors are shown in the
   (setq-local imenu-create-index-function #'carve--imenu-create-index)
   ;; Outline support keyed on headings: one to six `=' or `#' and a space,
   ;; outside code and comment blocks.
-  (setq-local outline-regexp "\\(?:=\\{1,6\\}\\|#\\{1,6\\}\\) ")
-  (setq-local outline-level (lambda () (- (match-end 0) (match-beginning 0) 1)))
+  (setq-local outline-regexp
+              (rx (zero-or-more (in " \t")) (or (** 1 6 ?=) (** 1 6 ?#))
+                  (one-or-more " ") (not (in " \t\n"))))
+  (setq-local outline-level #'carve--outline-level)
   (when (boundp 'outline-search-function)
     (setq-local outline-search-function #'carve--outline-search))
   (add-hook 'after-change-functions #'carve--verbatim-invalidate nil t)
