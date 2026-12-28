@@ -1337,13 +1337,14 @@ Nil outside of `carve--fill-region-lines', where no line changes in between.")
 (defun carve--fill-markup (beg end)
   "Return `carve--fill-scan' of the text around the lines from BEG to END."
   (carve--save-widened
-    (pcase carve--fill-last-markup
-      ((and `(,top ,bottom . ,markup) (guard (<= top beg end bottom))) markup)
-      (_ (pcase-let* ((`(,top . ,bottom) (carve--fill-text beg end))
-                      (markup (carve--fill-scan top bottom)))
-           (when carve--fill-last-markup
-             (setq carve--fill-last-markup `(,top ,bottom . ,markup)))
-           markup)))))
+    (let ((last carve--fill-last-markup))
+      (if (and (consp last) (<= (car last) beg end (cadr last)))
+          (cddr last)
+        (pcase-let* ((`(,top . ,bottom) (carve--fill-text beg end))
+                     (markup (carve--fill-scan top bottom)))
+          (when last
+            (setq carve--fill-last-markup `(,top ,bottom . ,markup)))
+          markup)))))
 
 (defun carve--fill-scan (beg end)
   "Read the inline markup between BEG and END for filling.
