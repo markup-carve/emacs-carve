@@ -1288,6 +1288,135 @@ At either indent, both passes treat percent signs as code through EOF."
       (primitive-undo 1 buffer-undo-list)
       (should (equal (buffer-string) text)))))
 
+(defun carve-test--fill-region (text &optional from to column)
+  "Fill TEXT from FROM to TO with `fill-region' and `fill-column' COLUMN or 40."
+  (with-temp-buffer
+    (insert text)
+    (carve-mode)
+    (setq fill-column (or column 40))
+    (fill-region (or from (point-min)) (or to (point-max)))
+    (buffer-string)))
+
+(ert-deftest carve-test-fill-region-keeps-hard-breaks ()
+  (let ((text "a hard break\\\nnext line that has to stay below the break in the output\n")
+        (filled "a hard break\\\nnext line that has to stay below the\nbreak in the output\n"))
+    (should (equal (carve-test--fill-region text) filled))
+    (with-temp-buffer
+      (insert text)
+      (carve-mode)
+      (setq fill-column 40)
+      (let ((transient-mark-mode t))
+        (push-mark (point-min) t t)
+        (fill-paragraph nil t))
+      (should (equal (buffer-string) filled)))))
+
+(ert-deftest carve-test-fill-region-fills-each-paragraph-by-its-rules ()
+  (should (equal (carve-test--fill-region
+                  (concat "= A heading that is longer than the fill column\n"
+                          "one\ntwo `a   b`\n\n"
+                          "- item\n  more\n- next\n\n"
+                          "> quoted\n> text\n\n"
+                          "| A | B |{.r}\n| c | d |{.r}\n\n"
+                          "x %% note\ny\n\n"
+                          "::: |\nOne\nTwo\n:::\n\n"
+                          "a\nb\\\nc\nd\n"))
+                 (concat "= A heading that is longer than the fill column\n"
+                         "one two `a   b`\n\n"
+                         "- item more\n- next\n\n"
+                         "> quoted text\n\n"
+                         "| A | B |{.r}\n| c | d |{.r}\n\n"
+                         "x %% note\ny\n\n"
+                         "::: |\nOne\nTwo\n:::\n\n"
+                         "a b\\\nc d\n"))))
+
+(ert-deftest carve-test-fill-region-stays-on-its-lines ()
+  (let ((text "a\nb\nc\nd\n\ne\nf"))
+    (should (equal (carve-test--fill-region text 3 7) "a\nb c\nd\n\ne\nf"))
+    ;; A line that is selected in part is filled whole.
+    (should (equal (carve-test--fill-region text 3 6) "a\nb c\nd\n\ne\nf"))
+    (should (equal (carve-test--fill-region text) "a b c d\n\ne f"))
+    (should (equal (carve-test--fill-region text 3 3) text))
+    (should (equal (carve-test--fill-region "" 1 1) ""))
+    (with-temp-buffer
+      (insert text)
+      (carve-mode)
+      (fill-region 1 3 nil nil t)
+      (should (equal (buffer-string) "a b c d\n\ne\nf")))))
+
+(ert-deftest carve-test-fill-region-with-hard-newlines ()
+  (with-temp-buffer
+    (insert "one\ntwo\n")
+    (carve-mode)
+    (setq-local use-hard-newlines t)
+    (fill-region (point-min) (point-max))
+    (should (equal (buffer-string) "one two\n"))))
+
+(ert-deftest carve-test-fill-region-of-another-mode-is-left-alone ()
+  (with-temp-buffer (carve-mode))
+  (with-temp-buffer
+    (insert "a\\\nb\n")
+    (text-mode)
+    (fill-region (point-min) (point-max))
+    (should (equal (buffer-string) "a\\ b\n"))))
+
+(ert-deftest carve-test-fill-keeps-quoted-paragraphs-apart ()
+  "An empty quote line separates paragraphs, and ends a heading."
+  (dolist (case '(("> x\n>\n> a\n> b\n" . "> x\n>\n> a b\n")
+                  ("> x\n> \n> a\n> b\n" . "> x\n> \n> a b\n")
+                  ("> = H\n>\n>   a\n>   b\n" . "> = H\n>\n>   a b\n")))
+    (should (equal (carve-test--fill-line (car case) 2) (cdr case)))
+    (should (equal (carve-test--fill-line (car case) 3) (cdr case)))
+    (should (equal (car case) (carve-test--fill-line (car case) 1)))))
+
+(defun carve-test--auto-fill (text &optional column)
+  "Type TEXT with Auto Fill mode on and `fill-column' COLUMN or 20."
+  (with-temp-buffer
+    (carve-mode)
+    (setq fill-column (or column 20))
+    (auto-fill-mode 1)
+    (dolist (char (append text nil))
+      (let ((last-command-event char)
+            (post-self-insert-hook nil))
+        (self-insert-command 1)))
+    (buffer-string)))
+
+(ert-deftest carve-test-auto-fill-breaks-prose ()
+  (should (equal (carve-test--auto-fill "one two three four five six\n")
+                 "one two three four\nfive six\n"))
+  (should (equal (carve-test--auto-fill "- one two three four five \n")
+                 "- one two three four\n  five \n"))
+  (should (equal (carve-test--auto-fill "> one two three four five \n")
+                 "> one two three four\n> five \n")))
+
+(ert-deftest carve-test-auto-fill-keeps-lines-that-must-stay-whole ()
+  (dolist (text '("= A heading that is quite long \n"
+                  "| a cell | that is still typed | here |\n"
+                  "text %% a comment that is quite long \n"
+                  ":: a term that is longer than the column \n"
+                  "```\ncode that is longer than the column \n```\n"
+                  "::: |\na verse that is longer than the column \n"))
+    (should (equal (carve-test--auto-fill text) text))))
+
+(ert-deftest carve-test-auto-fill-keeps-the-blanks-of-markup ()
+  (should (equal (carve-test--auto-fill "see [a](u \"some long title here\") and\n")
+                 "see\n[a](u \"some long title here\")\nand\n"))
+  (should (equal (carve-test--auto-fill "some `code   with  blanks` and more\n")
+                 "some\n`code   with  blanks`\nand more\n"))
+  ;; `\ ' is a no-break space, and a break there would make it a hard break.
+  (should (equal (carve-test--auto-fill "one two three four\\ x five\n")
+                 "one two three\nfour\\ x five\n"))
+  ;; A pipe at the start of a line may become a table row.
+  (should (equal (carve-test--auto-fill "one two three fours | a |\n")
+                 "one two three\nfours | a |\n")))
+
+(ert-deftest carve-test-unloading-takes-the-fill-advice-back ()
+  (with-temp-buffer (carve-mode))
+  (should (advice-member-p #'carve--fill-region 'fill-region))
+  (unwind-protect
+      (progn (carve-mode-unload-function)
+             (should-not (advice-member-p #'carve--fill-region 'fill-region)))
+    (with-temp-buffer (carve-mode))))
+
 (ert-deftest carve-test-fill-wraps-list-item-under-its-text ()
   (should (equal (carve-test--fill
                   (concat "- " (mapconcat #'identity (make-list 20 "word") " ") "\n") 1)

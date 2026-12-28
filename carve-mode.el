@@ -1206,7 +1206,7 @@ A heading runs on over lines indented past its marker (C2-B-154)."
               (start (point)))
           (carve--fill-content t)
           (cond
-           ((or (eolp) (not more)) (setq more nil))
+           ((or (looking-at ">?$") (not more)) (setq more nil))
            ((and (looking-at opener) (< (current-column) indent)
                  ;; Else it may continue a heading above.
                  (or (> (point) start) (not (carve--paragraph-state))))
@@ -1235,7 +1235,7 @@ It stands at column 0 below an item or a quote (C2-B-240 to C2-B-245)."
   "Non-nil when the line at point stays a line of its own when filling."
   (save-excursion
     (beginning-of-line)
-    (or (looking-at carve--blank-line-re)
+    (or (save-excursion (carve--fill-content) (eolp))
         (carve--verbatim-region-at (point))
         (carve--heading-text-p)
         (carve--table-continuation-p)
@@ -1246,10 +1246,13 @@ It stands at column 0 below an item or a quote (C2-B-240 to C2-B-245)."
                                carve--table-row-re
                              carve--paragraph-separate))))))
 
+(defconst carve--hard-lines-opener-re ":::+ +[|\\]"
+  "The opener of a line block or a local hard-break container.")
+
 (defun carve--fill-hard-lines-p ()
   "Non-nil inside a line block or a local hard-break container."
   ;; Reading the containers replays the lines above, so look for one first.
-  (and (save-excursion (re-search-backward ":::+ +[|\\]" nil t))
+  (and (save-excursion (re-search-backward carve--hard-lines-opener-re nil t))
        (carve--ask-hosts
         (point)
         (lambda (state pad)
@@ -1330,8 +1333,8 @@ whose blanks are content or syntax."
         (push (point) breaks)))
     (cons breaks (cons comments spans))))
 
-(defun carve--fill-protecting (spans justify)
-  "Fill the paragraph at point with JUSTIFY, keeping the blanks in SPANS.
+(defun carve--fill-protecting (spans fill)
+  "Call FILL on the accessible text, keeping the blanks in SPANS.
 The blanks are control characters while the lines are filled, so they are
 neither squeezed nor taken for a place to break."
   (let* ((beg (copy-marker (point-min)))
@@ -1360,7 +1363,7 @@ neither squeezed nor taken for a place to break."
                       (subst-char-in-region from (point) blank char)))))))
           ;; Else every wrapped line has the syntax pass reread the paragraph.
           (let ((parse-sexp-lookup-properties nil))
-            (fill-paragraph justify)))
+            (funcall fill)))
       ;; Filling stops with an error at read-only text; the blanks must return.
       (let ((inhibit-read-only t))
         (pcase-dolist (`(,blank . ,char) swaps)
@@ -1377,35 +1380,92 @@ neither squeezed nor taken for a place to break."
       (beginning-of-line)
       (and (looking-at carve--fence-prefix-re) (>= (match-end 0) pos)))))
 
-(defun carve--fill-segment (justify)
-  "Fill the lines around point that may be joined, with JUSTIFY."
+(defun carve--fill-nobreak (beg)
+  "Return a predicate against a break behind the marker of the line at BEG."
+  (let ((text (carve--save-widened
+                (goto-char beg)
+                (copy-marker
+                 (if (looking-at carve--fill-marker-re) (match-end 0) beg)))))
+    (lambda () (or (<= (point) text) (carve--fill-behind-marker-p)))))
+
+(defun carve--clip-ranges (ranges beg end)
+  "Return the parts of RANGES, (FROM . TO) pairs, between BEG and END."
+  (cl-loop for (from . to) in ranges
+           for start = (max from beg)
+           for stop = (min to end)
+           when (< start stop) collect (cons start stop)))
+
+(defun carve--fill-pieces (beg end breaks comments)
+  "Return the lines from BEG to END as (FROM . TO), cut at BREAKS, last first.
+A part that starts at one of COMMENTS holds a comment and is left out."
+  (let (pieces)
+    (dolist (pos (sort (cons beg (seq-filter (lambda (pos) (< beg pos end)) breaks))
+                       #'>)
+                 (nreverse pieces))
+      (unless (= pos end)
+        (unless (memql pos comments) (push (cons pos end) pieces))
+        (setq end pos)))))
+
+(defun carve--fill-plan (justify all)
+  "Return a function that fills the lines around point that may be joined.
+JUSTIFY is as in `fill-paragraph'.  With ALL non-nil it fills every such run
+of the paragraph.  It holds until the text above its last line changes."
   (pcase-let* ((`(,beg . ,end) (carve--save-widened (carve--fill-lines)))
                (`(,breaks ,comments . ,spans)
                 (carve--save-widened (carve--fill-scan beg end)))
                (line (carve--save-widened (line-beginning-position)))
-               ;; Read before the blanks in a marker's attributes are masked.
-               (text (carve--save-widened
-                       (goto-char beg)
-                       (copy-marker
-                        (if (looking-at carve--fill-marker-re) (match-end 0) beg))))
-               (fill-nobreak-predicate
-                (cons (lambda () (or (<= (point) text)
-                                     (carve--fill-behind-marker-p)))
-                      fill-nobreak-predicate))
-               (fill-paragraph-function nil))
-    (unless (memq line comments)
-      (dolist (pos breaks)
-        (if (<= pos line)
-            (setq beg (max beg pos))
-          (setq end (min end pos))))
-      (save-restriction
-        (narrow-to-region (max beg (point-min)) (min end (point-max)))
-        (carve--fill-protecting
-         (cl-loop for (from . to) in spans
-                  for start = (max from (point-min))
-                  for stop = (min to (point-max))
-                  when (< start stop) collect (cons start stop))
-         justify)))))
+               (pieces (carve--clip-ranges
+                        (seq-filter (lambda (piece)
+                                      (or all (and (<= (car piece) line)
+                                                   (< line (cdr piece)))))
+                                    (carve--fill-pieces beg end breaks comments))
+                        (point-min) (point-max)))
+               (first (caar (last pieces)))
+               (last (cdar pieces)))
+    (if (not pieces)
+        #'ignore
+      (setq spans (carve--clip-ranges spans first last))
+      (lambda ()
+        ;; Read before the blanks in a marker's attributes are masked.
+        (let ((fill-nobreak-predicate
+               (cons (carve--fill-nobreak beg) fill-nobreak-predicate))
+              (fill-paragraph-function nil))
+          (save-restriction
+            (narrow-to-region first last)
+            (carve--fill-protecting
+             spans
+             (lambda ()
+               (pcase-dolist (`(,from . ,to) pieces)
+                 (save-restriction
+                   (narrow-to-region from to)
+                   (when all (goto-char from))
+                   (fill-paragraph justify)))))))))))
+
+(defun carve--fillable-line-p (&optional plain)
+  "Non-nil unless the line at point stays as it is.
+PLAIN non-nil says that no line block or hard-break container stands above."
+  (save-excursion
+    (beginning-of-line)
+    (not (or (carve--save-widened (carve--fill-line-fixed-p))
+             (and (not plain) (carve--save-widened (carve--fill-hard-lines-p)))
+             (if (looking-at carve--quote-prefix-re)
+                 (progn (goto-char (match-end 0))
+                        (or (eolp) (looking-at carve--block-line-re)))
+               (looking-at carve--paragraph-separate))))))
+
+(defun carve--call-filling (fill)
+  "Call FILL, with the quote markers of the line at point as `fill-prefix'."
+  (let ((prefix (save-excursion
+                  (beginning-of-line)
+                  (and (looking-at carve--quote-prefix-re) (match-string 0)))))
+    (if (not prefix)
+        (funcall fill)
+      (let ((fill-prefix prefix)
+            (paragraph-separate
+             (concat "[ \t\f]*$\\|" (regexp-quote prefix)
+                     "\\(?:[ \t]*$\\|" carve--block-line-re
+                     "\\|" carve--list-marker-re " \\|\\^ \\)")))
+        (funcall fill)))))
 
 (defun carve-fill-paragraph (&optional justify)
   "Fill the Carve paragraph at point; JUSTIFY as `fill-paragraph' does.
@@ -1417,23 +1477,91 @@ code, a link destination or an attribute block are kept.  A quoted paragraph
 is filled behind its markers."
   (save-excursion
     (beginning-of-line)
-    (cond
-     ((or (carve--save-widened (carve--fill-line-fixed-p))
-          (carve--save-widened (carve--fill-hard-lines-p))))
-     ((looking-at carve--quote-prefix-re)
-      (let* ((prefix (match-string 0))
-             (quoted (regexp-quote prefix))
-             (fill-prefix prefix)
-             (paragraph-separate
-              (concat "[ \t\f]*$\\|" quoted "\\(?:[ \t]*$\\|" carve--block-line-re
-                      "\\|" carve--list-marker-re " \\|\\^ \\)")))
-        (unless (save-excursion
-                  (goto-char (match-end 0))
-                  (or (eolp) (looking-at carve--block-line-re)))
-          (carve--fill-segment justify))))
-     ((not (looking-at carve--paragraph-separate))
-      (carve--fill-segment justify)))
+    (when (carve--fillable-line-p)
+      (carve--call-filling (carve--fill-plan justify nil)))
     t))
+
+(defun carve--fill-region-lines (from to justify to-eop)
+  "Fill the Carve paragraphs on the lines between FROM and TO.
+JUSTIFY and TO-EOP are as in `fill-region', and each paragraph is filled as
+`carve-fill-paragraph' does it."
+  (save-excursion
+    (save-restriction
+      (goto-char (max from to))
+      (when to-eop
+        (skip-chars-backward "\n")
+        (goto-char (min (point-max)
+                        (cdr (carve--save-widened (carve--fill-lines))))))
+      (unless (bolp) (forward-line 1))
+      (narrow-to-region (save-excursion (goto-char (min from to))
+                                        (line-beginning-position))
+                        (point))
+      (goto-char (point-max))
+      ;; Read all paragraphs before the first change, which would make the
+      ;; mode read the blocks again, and fill them from the last one up.
+      (let ((more (< (point-min) (point-max)))
+            (opener (carve--save-widened
+                      (goto-char (point-min))
+                      (re-search-forward carve--hard-lines-opener-re nil t)))
+            plans)
+        (when (and more (bolp)) (forward-line -1))
+        (while more
+          (beginning-of-line)
+          (when (carve--fillable-line-p (not (and opener (< opener (point)))))
+            ;; The first line has the markers that every line shares.
+            (goto-char (max (point-min)
+                            (car (carve--save-widened (carve--fill-lines)))))
+            (push (cons (point) (carve--fill-plan justify t)) plans))
+          (setq more (and (not (bobp)) (zerop (forward-line -1)))))
+        (pcase-dolist (`(,pos . ,plan) (nreverse plans))
+          (goto-char pos)
+          (carve--call-filling plan))))))
+
+(defun carve--fill-region (fill-region from to &optional justify nosqueeze to-eop)
+  "Advice for FILL-REGION: fill FROM to TO by the rules of `carve-mode'.
+JUSTIFY, NOSQUEEZE and TO-EOP are the other arguments of `fill-region'."
+  (if (eq fill-paragraph-function #'carve-fill-paragraph)
+      (carve--fill-region-lines from to justify to-eop)
+    (funcall fill-region from to justify nosqueeze to-eop)))
+
+(defun carve--auto-fill ()
+  "Break the line at point as `do-auto-fill' does, by the rules of filling."
+  (let ((column (current-fill-column)))
+    (cond
+     ((or (null column) (<= (current-column) column)) (do-auto-fill))
+     ((carve--fillable-line-p)
+      (carve--call-filling
+       (lambda ()
+         (pcase-let* ((`(,beg . ,end) (carve--save-widened (carve--fill-lines)))
+                      (`(,_ ,comments . ,spans)
+                       (carve--save-widened (carve--fill-scan beg end)))
+                      (kept (mapcar (lambda (span)
+                                      (cons (copy-marker (car span))
+                                            (copy-marker (cdr span))))
+                                    (carve--clip-ranges
+                                     spans (line-beginning-position)
+                                     (line-end-position))))
+                      (fill-nobreak-predicate
+                       (append
+                        (list (carve--fill-nobreak beg)
+                              (lambda ()
+                                (or (looking-at "[ \t]*|") ; may become a row
+                                    (let ((pos (save-excursion
+                                                 (skip-chars-backward " \t")
+                                                 (point))))
+                                      (seq-some (lambda (span)
+                                                  (< (car span) pos (cdr span)))
+                                                kept)))))
+                        fill-nobreak-predicate)))
+           (unless (or (memql (carve--save-widened (line-beginning-position))
+                              comments)
+                       (carve--fill-unfinished-p))
+             (do-auto-fill)))))))))
+
+(defun carve--fill-unfinished-p ()
+  "Non-nil when point is in a table row, link tail or attributes still typed."
+  (or (save-excursion (carve--fill-content t) (eq (char-after) ?|))
+      (looking-back "\\(?:\\](\\|{[.#]\\)[^)}\n]*" (line-beginning-position))))
 
 ;;;; Helper matchers
 
@@ -4757,6 +4885,11 @@ and a prefix argument prompts for FORMAT.  CLI errors are shown in the
 
 ;;;; Mode definition
 
+(defun carve-mode-unload-function ()
+  "Take back the advice of `carve-mode' when the library is unloaded."
+  (advice-remove 'fill-region #'carve--fill-region)
+  nil)
+
 ;;;###autoload
 (define-derived-mode carve-mode text-mode "Carve"
   "Major mode for editing Carve markup files.
@@ -4792,6 +4925,9 @@ and a prefix argument prompts for FORMAT.  CLI errors are shown in the
   (setq-local paragraph-start carve--paragraph-start)
   (setq-local paragraph-separate carve--paragraph-separate)
   (setq-local fill-paragraph-function #'carve-fill-paragraph)
+  (setq-local normal-auto-fill-function #'carve--auto-fill)
+  ;; `fill-region' has no hook of its own, and `M-q' on a selection calls it.
+  (advice-add 'fill-region :around #'carve--fill-region)
   (setq-local adaptive-fill-function #'carve--adaptive-fill)
   (setq-local adaptive-fill-regexp "[ \t]*")
   (setq-local adaptive-fill-first-line-regexp
