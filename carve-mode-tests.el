@@ -1303,6 +1303,8 @@ At either indent, both passes treat percent signs as code through EOF."
                    (8 "one two ::: note\n" "one\ntwo :::\nnote\n")
                    (40 "***\n=\nmore\ntext\n" "***\n=\nmore text\n")
                    (40 "::: note\n-\nmore\ntext\n:::\n" "::: note\n-\nmore text\n:::\n")
+                   (9 "|aaaaaaaa | b c\n" "|aaaaaaaa | b\nc\n")
+                   (14 "a\n1. ***\n> two three four five\n" nil)
                    (12 "one\n> = Heading\n> two three four five\n" nil)))
     (should (equal (carve-test--fill-region text nil nil column) (or filled text)))))
 

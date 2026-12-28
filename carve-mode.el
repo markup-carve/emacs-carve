@@ -1463,7 +1463,8 @@ start like a table row, a fence or a container."
           (let ((line (buffer-substring-no-properties
                        (save-excursion (carve--fill-content t) (point))
                        (point))))
-            (string-match-p (concat "\\`" carve--thematic-break-re) line))))))
+            (or (string-match-p (concat "\\`" carve--thematic-break-re) line)
+                (string-match-p "\\`|.*|[ \t]*\\'" line)))))))
 
 (defun carve--fill-keep (spans)
   "Return a predicate against a break inside SPANS, (FROM . TO) pairs."
@@ -1497,7 +1498,7 @@ Stay at point where the line must not break at the other place."
          ;; directly above the quote lines first.
          (save-excursion (and (re-search-backward "^[ \t]*\\(?:[^> \t\n]\\|$\\)" nil t)
                               (not (looking-at carve--blank-line-re))
-                              (not (carve--fill-line-fixed-p))))
+                              (not (carve--heading-text-p))))
          (carve--paragraph-state t))))
 
 (defun carve--clip-ranges (ranges beg end)
