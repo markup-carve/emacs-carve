@@ -340,9 +340,14 @@ hard-break block (`::: \`) stays as it is, and so does a line with a `%%`
 comment, wherever the `%%` stands, in code as well. A line that ends in a hard
 break is not joined with the next one. Blanks inside inline code, a link
 destination or title, or a glued attribute block are neither squeezed nor used
-to wrap, so such a line can run past `fill-column`. Filling reads lines one at a time, so it also
+to wrap, so such a line can run past `fill-column`. A line is not wrapped where
+a part of it alone would mean something else, such as `***` or a leading
+`{.class}`. `fill-region`, `M-q` on a
+selection and Auto Fill mode follow the same rules; a selection is filled in
+whole lines. Filling reads lines one at a time, so it also
 stops at a heading-, quote- or attribute-shaped line that Carve 0.2 reads as a
-lazy line of the paragraph above.
+lazy line of the paragraph above, and a quote-shaped line of that kind stays as
+it is.
 
 A link label or destination stays on its line and is read up to 500
 characters; a longer one is not painted as a link.
