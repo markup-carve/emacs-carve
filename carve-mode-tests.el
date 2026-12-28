@@ -1343,6 +1343,15 @@ At either indent, both passes treat percent signs as code through EOF."
       (fill-region 1 3 nil nil t)
       (should (equal (buffer-string) "a b c d\n\ne\nf")))))
 
+(ert-deftest carve-test-fill-reads-no-comment-in-a-code-span ()
+  (let ((text "Provides syntax, a `%%` comment\nsyntax, an imenu index\n")
+        (filled "Provides syntax, a `%%`\ncomment syntax, an imenu\nindex\n"))
+    (should (equal (carve-test--fill-region text nil nil 25) filled))
+    (dolist (pos '(1 20 22 28 40))
+      (should (equal (carve-test--fill text pos 25) filled)))
+    (should (equal (carve-test--auto-fill "Provides a `%%` comment syntax\n")
+                   "Provides a `%%`\ncomment syntax\n"))))
+
 (ert-deftest carve-test-fill-region-with-hard-newlines ()
   (with-temp-buffer
     (insert "one\ntwo\n")

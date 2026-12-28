@@ -1429,6 +1429,8 @@ of the paragraph.  It holds until the text above its last line changes."
         ;; Read before the blanks in a marker's attributes are masked.
         (let ((fill-nobreak-predicate
                (cons (carve--fill-nobreak beg) fill-nobreak-predicate))
+              ;; These lines hold no comment, only a `%%' in code or text.
+              (fill-paragraph-handle-comment nil)
               (fill-paragraph-function nil))
           (save-restriction
             (narrow-to-region first last)
