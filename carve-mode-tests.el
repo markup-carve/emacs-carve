@@ -1426,6 +1426,56 @@ At either indent, both passes treat percent signs as code through EOF."
              (should-not (advice-member-p #'carve--fill-region 'fill-region)))
     (with-temp-buffer (carve-mode))))
 
+(ert-deftest carve-test-fill-reads-a-span-over-lines-that-look-like-blocks ()
+  "A marker line inside a paragraph is text, and a code span runs on over it."
+  (let ((text "one `two\n- three   four` five\n"))
+    (should (equal (carve-test--fill-line text 0) text))
+    (should (equal (carve-test--fill-line text 1) text)))
+  (let ((text "one `two   x\n- three` four\n"))
+    (should (equal (carve-test--fill-line text 0) text)))
+  (let ((text "> one `two\n> - three   four` five\n"))
+    (should (equal (carve-test--fill-line text 1) text)))
+  ;; After an item the marker opens the next item, and the backtick is text.
+  (should (equal (carve-test--fill-line "- one `two\n- three   four` five\n" 1)
+                 "- one `two\n- three four` five\n")))
+
+(ert-deftest carve-test-fill-keeps-lazy-lines-of-hard-blocks ()
+  (dolist (text '("- ::: \\\n  one\ntwo\nthree\n  :::\n"
+                  "- ::: |\n  one\ntwo\nthree\n  :::\n"))
+    (carve-test--fill-changes-nothing text)
+    (should (equal (carve-test--fill-region text) text)))
+  ;; The next item has left the block.
+  (should (equal (carve-test--fill-line "- ::: \\\n  one\n- two\n  three\n" 2)
+                 "- ::: \\\n  one\n- two three\n")))
+
+(ert-deftest carve-test-fill-keeps-a-title-in-wide-characters ()
+  (let ((link "[漢字](u \"中文標題很長中文標題很長中文標題很長\")"))
+    (should (equal (carve-test--fill (concat "one two " link " three\n") 1 20)
+                   (concat "one two [漢字\n"
+                           (substring link 3) "\nthree\n")))
+    (should (equal (carve-test--auto-fill (concat "one two " link " three\n"))
+                   (concat "one two [漢字\n"
+                           (substring link 3) "\nthree\n")))))
+
+(ert-deftest carve-test-fill-leaves-no-block-marker-alone ()
+  "Alone on its line `{.c}' or `***' is a block, and a joined marker opens one."
+  (should (equal (carve-test--fill "- {.c} one two three\n" 1 12)
+                 "- {.c} one\n  two three\n"))
+  (should (equal (carve-test--fill "- one two *** `three  four  five`\n" 1 12)
+                 "- one two\n  *** `three  four  five`\n"))
+  (should (equal (carve-test--fill "- a)\n  one\n  two\n" 1)
+                 "- a)\n  one\n  two\n"))
+  (should (equal (carve-test--fill "- a)\n  one\n  two\n" 8)
+                 "- a)\n  one two\n"))
+  (should (equal (carve-test--fill "=\none\n" 1) "=\none\n")))
+
+(ert-deftest carve-test-fill-keeps-a-quote-marker-that-is-text ()
+  (let ((text "one\n> two three four five\n"))
+    (should (equal (carve-test--fill text 6 12) text))
+    (should (equal (carve-test--fill-region text nil nil 12) text)))
+  (should (equal (carve-test--fill "- one\n\n> two three\n> four\n" 10)
+                 "- one\n\n> two three four\n")))
+
 (ert-deftest carve-test-fill-wraps-list-item-under-its-text ()
   (should (equal (carve-test--fill
                   (concat "- " (mapconcat #'identity (make-list 20 "word") " ") "\n") 1)
