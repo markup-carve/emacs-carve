@@ -3275,6 +3275,8 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
                   ("|= a | ^ |\n| ^ | b |\n" . 1)
                   ("{header-rows=0}\n|= a |\n| ^ |\n" . 1)
                   ("{header-rows=0}\n%% b\n{.c}\n|= a |\n| ^ |\n" . 1)
+                  ("{.x}{header-rows=0}\n|= a |\n| ^ |\n" . 1)
+                  ("1. {header-rows=0}\n   |= a |\n   | ^ |\n" . 1)
                   ("text\n{header-rows=0}\n\n|= a |\n| ^ |\n" . 0)))
     (should (equal (cons (car case)
                          (seq-count (lambda (piece) (equal (car piece) "^"))
@@ -3293,6 +3295,11 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
      ("</#a|@user>\n")
      (,(concat "</#a|" (make-string 300 ?b) "|@user>\n"))
      ("a {title=\"@user\"} {#id data=#tag}\n")
+     ("</#a<b|@user>\n")
+     ("\\{title=\"@user\"} \\\\{title=\"@user\"}\n" ("\\{" . markup)
+      ("@user" . mention) ("\\\\" . markup))
+     ("| {title=\"a | @user\"} |\n" ("|" . table) ("|" . table)
+      ("@user" . mention) ("|" . table))
      ("-#tag.é !@user.b.é\n")
      ("{#a}#b -#tag.\n" ("#b" . tag) ("#tag" . tag))
      ("</#a b>\n" ("#a" . tag)))))
@@ -3301,6 +3308,16 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
   (carve-test--should-paint
    '(("{{ a.crv @code }}\n" ("{{" . markup) ("a.crv" . include)
       ("@code" . include-option) ("}}" . markup)))))
+
+(ert-deftest carve-test-names-build-no-regexp ()
+  "The matcher runs once per name, so its regexps are built at load time."
+  (cl-letf (((symbol-function 'rx-to-string)
+             (lambda (&rest _) (error "Built a regexp"))))
+    (with-temp-buffer
+      (insert "@user #tag\n")
+      (goto-char (point-min))
+      (should (carve--fontify-name carve--mention-re (point-max)))
+      (should (carve--fontify-name carve--tag-re (point-max))))))
 
 (ert-deftest carve-test-long-list-reads-each-line-once ()
   "Coloring a list does not read the lines above again for every item."
