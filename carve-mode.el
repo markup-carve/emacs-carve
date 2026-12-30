@@ -1202,7 +1202,8 @@ Group 1 is that content."
 
 (defun carve--fontify-footnote-reference (limit)
   "Search for a footnote reference between point and LIMIT.
-A definition that is text because of its place stays text as a whole."
+A label that looks like a definition gets no face where none can stand, even
+if the engine links it to a definition elsewhere."
   (let (found)
     (while (and (not found)
                 (re-search-forward (rx (group "[^" (one-or-more (not (in "]\n"))) "]"))
@@ -1387,12 +1388,12 @@ LENGTHS are the colon runs of the divs open below the line at POS.")
                   (looking-at "[ \t]*%%\\(?:[^%]\\|$\\)")))
       (if (looking-at (rx "+" (* (in " \t")) line-end)) (point) start))))
 
+(defvar-local carve--table-change nil
+  "The first position changed since the rows above it were last looked at.")
+
 (defun carve--verbatim-invalidate (beg _end _len)
   "Drop the cached verbatim regions at or after BEG."
-  (when font-lock-mode
-    (let ((table (carve--table-change-start beg)))
-      (when (< table beg)
-        (carve--save-widened (font-lock-flush table beg)))))
+  (setq carve--table-change (min beg (or carve--table-change beg)))
   (when carve--verbatim-scanned
     (setq beg (carve--attachment-change-start beg)
           carve--verbatim-open nil)
@@ -3337,27 +3338,43 @@ Point is on the first row."
     (beginning-of-line)
     (looking-at-p carve--table-line-re)))
 
+(defun carve--container-content (column)
+  "Move behind the item, description and footnote markers of this line.
+Point is behind its quote markers.  Return non-nil when there are some and a
+line at COLUMN belongs to what they open."
+  (let ((beg (point)) (body (carve--body-line-content)) item)
+    (when body (goto-char body))
+    (while (setq item (carve--item-marker-at-point))
+      (goto-char (nth 3 item))
+      (skip-chars-forward " \t"))
+    (and (> (point) beg) (>= column (if body 2 (carve--source-column))))))
+
 (defun carve--table-attribute-lines ()
   "Return the attribute blocks above the table whose first row is at point.
 Each line is a string, the nearest one first.  Comments may stand between."
-  (let ((depth (carve--quote-depth)) lines top)
+  (let ((depth (carve--quote-depth)) lines top
+        (column (save-excursion
+                  (looking-at carve--table-line-re)
+                  (goto-char (match-beginning 1))
+                  (carve--source-column))))
     (save-excursion
       (while (and (not (eq top 'item))
                   (zerop (forward-line -1))
                   (= depth (carve--quote-depth))
                   (save-excursion
-                    (let ((start (point)) marker)
+                    (let ((start (point)) content inside marked)
                       (looking-at "[ \t]*\\(?:> [ \t]*\\)*")
                       (goto-char (match-end 0))
-                      (while (setq marker (carve--item-marker-at-point))
-                        (goto-char (nth 3 marker))
-                        (skip-chars-forward " \t")
-                        (setq top 'item))
+                      (setq content (point)
+                            inside (carve--container-content column)
+                            marked (> (point) content))
                       (cond
+                       ((and marked (not inside)) (setq lines nil))
                        ((looking-at (concat "\\(" carve--attribute-run-re "\\)[ \t]*$"))
                         (push (match-string-no-properties 1) lines)
-                        (unless (eq top 'item) (setq top start)))
-                       (t (looking-at "%%\\(?:[^%]\\|$\\)")))))))
+                        (setq top (if marked 'item start)))
+                       (t (and (not marked)
+                               (looking-at "%%\\(?:[^%]\\|$\\)"))))))))
       ;; Directly under text the first of them is text, and so are the others.
       (and lines
            (or (eq top 'item)
@@ -3365,26 +3382,37 @@ Each line is a string, the nearest one first.  Comments may stand between."
            (nreverse lines)))))
 
 (defun carve--attribute-value (key blocks)
-  "Return the last value of KEY in the attribute BLOCKS, a string, or nil."
+  "Return the last value of KEY in the attribute BLOCKS, a string, or nil.
+A key without a value has the empty one, and case does not count."
   (let ((pos 0) value)
     (while (string-match
-            (rx (or (seq (group (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-"))) "="
-                         (or (seq "\"" (group (zero-or-more (or (seq "\\" not-newline)
-                                                                (not (in "\"\\"))))) "\"")
-                             (seq "'" (group (zero-or-more (or (seq "\\" not-newline)
-                                                               (not (in "'\\"))))) "'")
-                             (group (zero-or-more (not (in " }"))))))
+            (rx (or (seq (group (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-")))
+                         (opt "="
+                              (or (seq "\"" (group (zero-or-more (or (seq "\\" not-newline)
+                                                                     (not (in "\"\\"))))) "\"")
+                                  (seq "'" (group (zero-or-more (or (seq "\\" not-newline)
+                                                                    (not (in "'\\"))))) "'")
+                                  (group (zero-or-more (not (in " }")))))))
                     (one-or-more (not (in " {}")))))
             blocks pos)
-      (setq pos (max (1+ pos) (match-end 0)))
-      (when (equal (match-string 1 blocks) key)
+      (setq pos (match-end 0))
+      (when (and (match-beginning 1)
+                 (string-equal (downcase (match-string 1 blocks)) key))
         (setq value (or (match-string 2 blocks) (match-string 3 blocks)
-                        (match-string 4 blocks)))))
+                        (match-string 4 blocks) ""))))
     value))
 
-(defun carve--table-counts (lines key)
-  "Return the row counts of KEY in the attribute LINES, the nearest one first."
+(defun carve--table-count (lines key)
+  "Return the row count of KEY in the attribute LINES, the nearest one first."
   (let ((value (seq-some (lambda (line) (carve--attribute-value key line)) lines)))
+    (cond ((null value) nil)
+          ((string-empty-p value) 1)
+          ((string-match-p "\\`[0-9]+\\'" value) (string-to-number value)))))
+
+(defun carve--table-body-counts (lines)
+  "Return the row counts of `body-rows' in the attribute LINES."
+  (let ((value (seq-some (lambda (line) (carve--attribute-value "body-rows" line))
+                         lines)))
     (and value
          (string-match-p "\\`[ \t]*[0-9]+\\(?:[ \t]*,[ \t]*[0-9]+\\)*[ \t]*\\'" value)
          (mapcar #'string-to-number (split-string value "," t)))))
@@ -3435,8 +3463,8 @@ COUNTS are the values of `body-rows', which have to add up to all of them."
   "Record the merged cells of ROWS, the table at point, in CACHE."
   (let* ((total (length rows))
          (lines (and (carve--table-own-line-p) (carve--table-attribute-lines)))
-         (head (car (carve--table-counts lines "header-rows")))
-         (tail (or (car (carve--table-counts lines "footer-rows")) 0))
+         (head (carve--table-count lines "header-rows"))
+         (tail (or (carve--table-count lines "footer-rows") 0))
          (index 0) (open t) foot above starts)
     (dolist (row rows)
       (let ((header (if head (< index head)
@@ -3445,7 +3473,7 @@ COUNTS are the values of `body-rows', which have to add up to all of them."
           ;; The head takes its rows before the foot does.
           (setq foot (max index (- total tail))
                 starts (carve--table-body-starts
-                        index foot (carve--table-counts lines "body-rows"))
+                        index foot (carve--table-body-counts lines))
                 above nil))
         (when (or (eql index foot) (memql index starts))
           (setq above nil))
@@ -3454,19 +3482,22 @@ COUNTS are the values of `body-rows', which have to add up to all of them."
                  cache)
         (setq above (cdr row) index (1+ index))))))
 
-(defun carve--table-change-start (beg)
-  "Return the start of the table around BEG when its row counts reach upwards.
+(defun carve--table-change-start ()
+  "Return the start of the changed table when its row counts reach upwards.
 The last rows of a table with `footer-rows' or `body-rows' decide how the
-rows above them are grouped.  Return BEG in any other place."
-  (carve--save-widened
-    (goto-char beg)
-    (beginning-of-line)
-    (let (top)
-      (while (and (zerop (forward-line -1))
-                  (looking-at-p ".*\\(?:|\\|%%\\|}[ \t]*$\\)"))
-        (when (looking-at-p ".*{.*\\(?:foot\\|bod\\)[a-z]+-rows=")
-          (setq top (point))))
-      (or top beg))))
+rows above them are grouped.  Forget the change and return nil elsewhere."
+  (prog1 (carve--save-widened
+           (goto-char (min carve--table-change (point-max)))
+           (beginning-of-line)
+           (let ((case-fold-search t) top)
+             (while (and (zerop (forward-line -1))
+                         (looking-at-p ".*\\(?:|\\|%%\\|}[ \t]*$\\)"))
+               (when (save-excursion
+                       (re-search-forward "\\(?:footer\\|body\\)-rows"
+                                          (line-end-position) t))
+                 (setq top (point))))
+             top))
+    (setq carve--table-change nil)))
 
 (defun carve--table-merged-cells ()
   "Return the pipes of the cells that a span mark merges in the row at point."
@@ -3624,16 +3655,17 @@ Do not look past LIMIT."
 (defun carve--attribute-run-end (pos limit)
   "Return the end of the attribute blocks starting at POS, or nil.
 Do not look past LIMIT.  A pipe that ends a table cell cuts the braces apart."
-  (save-excursion
-    (goto-char pos)
-    (let ((end (and (looking-at carve--attribute-run-re) (match-end 0))))
-      (and end
-           (<= end limit)
-           (not (carve--escaped-p pos))
-           (not (and (search-forward "|" end t)
-                     (progn (goto-char pos) (carve--table-next-pipe end))
-                     (progn (beginning-of-line) (carve--table-row-p))))
-           end))))
+  (save-match-data
+    (save-excursion
+      (goto-char pos)
+      (let ((end (and (looking-at carve--attribute-run-re) (match-end 0))))
+        (and end
+             (<= end limit)
+             (not (carve--escaped-p pos))
+             (not (and (search-forward "|" end t)
+                       (progn (goto-char pos) (carve--table-next-pipe end))
+                       (progn (beginning-of-line) (carve--table-row-p))))
+             end)))))
 
 (defun carve--opaque-end (pos limit)
   "Return the end of a link, image, autolink or attribute run at POS, or nil.
@@ -5460,6 +5492,12 @@ every one of them its opener and its closer."
       (let ((stop (carve--prose-end (point-max))))
         (when (> stop font-lock-end)
           (setq font-lock-end stop
+                changed t))))
+    (when (and carve--table-change
+               (<= font-lock-beg carve--table-change font-lock-end))
+      (let ((table (carve--table-change-start)))
+        (when (and table (< table font-lock-beg))
+          (setq font-lock-beg table
                 changed t))))
     ;; AN UNTERMINATED FENCE REACHES THE END OF THE DOCUMENT, and a paragraph
     ;; bound is nowhere near far enough.  Widening to paragraphs is right for

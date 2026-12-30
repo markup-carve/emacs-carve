@@ -3288,6 +3288,12 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
                   ("{header-rows=x}\n| a |\n| ^ |\n" . 1)
                   ("> {header-rows=1}\n> | a |\n> | ^ |\n" . 0)
                   ("- {header-rows=1}\n  | a |\n  | ^ |\n" . 0)
+                  ("[^a]: {header-rows=1}\n  | a |\n  | ^ |\n" . 0)
+                  ("- {header-rows=1}\n| a |\n| ^ |\n" . 1)
+                  ("- x\n  {header-rows=1}\n  | a |\n  | ^ |\n" . 1)
+                  ("{header-rows}\n| a |\n| ^ |\n" . 0)
+                  ("{.x Header-Rows=\"1\"}\n| a |\n| ^ |\n" . 0)
+                  ("{header-rows=\"1,2\"}\n| a |\n| ^ |\n" . 1)
                   ;; A cell of two columns, and a missing one.
                   ("| a | < |\n| ^ | ^ |\n" . 1) ("| a |\n| b | ^ |\n" . 0)
                   ("| a | < | b |\n| x | y | ^ |\n" . 2)
@@ -3397,7 +3403,10 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
      ;; A pipe cuts the braces apart, unless a code span holds it.
      ("| {k=\"x | *b* y\"} |\n" ("|" . table) ("|" . table) ("*b*" . bold)
       ("|" . table))
-     ("| {k=\"x ` | ` y\"} |\n" ("|" . table) ("|" . table)))))
+     ("| {k=\"x ` | ` y\"} |\n" ("|" . table) ("|" . table))
+     ("| x {k=\"a|b\"} c `d` | `e` |\n" ("|" . table) ("|" . table)
+      ("`d`" . code) ("|" . table) ("`e`" . code) ("|" . table))
+     ("x \\{k=\"`y`\"} b\n" ("\\{" . markup) ("`y`" . code)))))
 
 (ert-deftest carve-test-quote-markers-around-a-line-block ()
   "The markers in front of the text of a line block are no text."
