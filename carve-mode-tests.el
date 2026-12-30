@@ -3287,6 +3287,7 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
      ("\\@user\n" ("\\@" . markup))
      ("#café @café {#café} {#a}\n")
      ("</#a|text> </#a>\n" ("</#a>" . url))
+     ("</#a|@user>\n")
      ("</#a b>\n" ("#a" . tag)))))
 
 (ert-deftest carve-test-include-option-without-a-value ()

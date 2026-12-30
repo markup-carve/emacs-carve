@@ -777,10 +777,11 @@ That is a word going on with another letter, `</#a|b>' or `{#a}'."
     (save-match-data
       (goto-char end)
       (or (looking-at "[[:alnum:]]")
-          (progn (goto-char (1- beg)) nil)
-          (pcase (char-after)
-            (?/ (and (eq (char-before) ?<) (looking-at "/#[^> \t\n]\\{1,200\\}>")))
-            (?{ (looking-at carve--marker-attribute-re)))))))
+          (progn (goto-char (max (point-min) (1- beg)))
+                 (looking-at carve--marker-attribute-re))
+          (progn (skip-chars-backward "^<> \t\n" (max (point-min) (- beg 200)))
+                 (and (eq (char-before) ?<)
+                      (looking-at "/#[^> \t\n]\\{1,200\\}>")))))))
 
 (defun carve--fontify-name (sigil limit)
   "Search for a mention or tag with SIGIL between point and LIMIT."
