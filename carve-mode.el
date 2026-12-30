@@ -459,6 +459,13 @@ the region that matcher paints, and two spellings of one rule drift.")
             n)
         0))))
 
+(defconst carve--nesting-limit 200
+  "How many blocks may be open; an opener of one more is text (C2-B-190).")
+
+(defun carve--nesting-room-p (levels)
+  "Non-nil when LEVELS more blocks may open behind the quote markers here."
+  (<= (+ (carve--quote-depth) levels) carve--nesting-limit))
+
 (defun carve--quote-content-column (depth)
   "Return the column after DEPTH quote markers on the line at point.
 Each marker takes the one space that follows it; more space is content."
@@ -509,6 +516,7 @@ markers only is lazy when its own markers are."
            (t (skip-chars-forward " \t")
               (setq result
                     (cond
+                     ((carve--item-holds-block-p) nil)
                      ((memq (carve--line-kind) '(text marker)) t)
                      ((looking-at "[ \t]*:: ") (carve--in-paragraph-p))
                      ((eq (carve--line-kind) 'block) nil)
@@ -593,8 +601,9 @@ Column 0 only, and a marker holding an id defines nothing.")
                    (regexp carve--table-row-re)
                    "%%"
                    (seq "{" (zero-or-more not-newline) "}" (zero-or-more (in " \t")) line-end)
-                   (regexp carve--thematic-break-re)
-                   (seq (opt "*") "[" (opt "^") (one-or-more (not (in "]\n"))) "]: ")))))
+                   (regexp carve--thematic-break-re)))
+          ;; Indented it is text (C2-B-081).
+          (seq (opt "*") "[" (opt "^") (one-or-more (not (in "]\n"))) "]: ")))
   "A line opening a block that ends a paragraph.")
 
 (defconst carve--div-start-re
@@ -631,6 +640,8 @@ or `indented'."
    ((looking-at "[ \t]*:::") 'text)
    ;; A comment-only line renders nothing and does not end a paragraph.
    ((looking-at (rx (zero-or-more (in " \t")) "%%")) 'comment)
+   ;; Behind a container marker a definition is text (C2-B-081).
+   ((and (not (bolp)) (looking-at "\\*?\\[[^]\n]+\\]: ")) 'text)
    ((looking-at carve--block-line-re) 'opener)
    ((or (let ((case-fold-search nil)) (looking-at carve--plain-marker-line-re))
         (and (looking-at "[ \t]*[a-zA-Z]+[.)]")
@@ -663,7 +674,14 @@ next item instead.  A line indented past the marker of the heading above is
 text of that heading, and counts as `para'.
 Inside a quote the walk reads the lines behind the same markers; with OUTSIDE
 non-nil it reads the lines as they stand, which is how a quote line asks
-whether it is a lazy line of the text above."
+whether it is a lazy line of the text above.  Without OUTSIDE a line of a line
+block is `para'."
+  (if (and (not outside) (carve--verse-line-p))
+      'para
+    (carve--read-paragraph-state outside)))
+
+(defun carve--read-paragraph-state (outside)
+  "Walk the lines above for `carve--paragraph-state', which explains OUTSIDE."
   (carve--save-widened
     (beginning-of-line)
     (let* ((prefix (and (not outside)
@@ -715,10 +733,14 @@ whether it is a lazy line of the text above."
                     ('marker (cond ((eq state 'para) 'para)
                                    ((looking-at carve--marker-term-re) 'term)
                                    (t 'list)))
-                    ('caption (or state resumed))
+                    ;; Without a block above to describe it is text.
+                    ('caption (or state resumed
+                                  (unless (or outside (carve--caption-position-p t))
+                                    'para)))
                     ('text (or state 'para))
                     ('indented (or state (and outside 'para)
-                                   (and (not label) resumed))))
+                                   (and (not label)
+                                        (or resumed (carve--indented-text))))))
                   ;; Only comment lines may stand between the two.
                   resumed (and (eq (carve--line-kind) 'comment) resumed))))
         (forward-line 1))
@@ -726,7 +748,83 @@ whether it is a lazy line of the text above."
         (puthash key (cons here (list state label resumed))
                  (cdr carve--paragraph-last)))
       (funcall inside)
-      (if (carve--heading-goes-on-p label) 'para state))))
+      (cond ((carve--heading-goes-on-p label) 'para)
+            ((and (not state) (not outside) (carve--lazy-below-quote-p)) 'para)
+            (t state)))))
+
+(defun carve--lazy-below-quote-p ()
+  "Non-nil when this unquoted line continues the quoted text directly above."
+  (save-excursion
+    (beginning-of-line)
+    (and (not (looking-at carve--quote-prefix-re))
+         (save-excursion (and (zerop (forward-line -1))
+                              (looking-at carve--quote-prefix-re)))
+         (let ((state (carve--prior-host-state nil)))
+           (and (eq (carve--replay-paragraph state) 'quote)
+                ;; A marker left of the item around the quote ends that item.
+                (not (and (carve--replay-bodies state)
+                          (eq (carve--line-kind) 'marker))))))))
+
+(defun carve--indented-text ()
+  "Return `list' or `para' for the indented text line that opens a paragraph.
+It is `list' when an item, a description or a footnote owns the line."
+  (save-excursion
+    (beginning-of-line)
+    (let ((tab-width 4) (state (carve--prior-host-state nil)))
+      (skip-chars-forward " \t")
+      (if (carve--matching-body (carve--source-column)
+                                (carve--replay-bodies state))
+          'list
+        'para))))
+
+(defvar-local carve--verse-cache nil
+  "The lines asked about so far, as (TICK OPENER . TABLE).
+OPENER is non-nil when the buffer may open a line block at all, TABLE maps a
+line start to the answer of `carve--read-verse-line' or to `other'.")
+
+(defun carve--verse-line-p ()
+  "Non-nil when the line at point is a line of text in a line block.
+Such a line opens no block (C2-B-123).  The value is the number of quote
+markers in front of the text."
+  (let ((tick (buffer-chars-modified-tick)))
+    (unless (eql tick (car carve--verse-cache))
+      (setq carve--verse-cache
+            (cons tick
+                  (cons (carve--save-widened
+                          (goto-char (point-min))
+                          (re-search-forward ":::+[ \t]*|" nil t))
+                        (make-hash-table))))))
+  (and (cadr carve--verse-cache)
+       (carve--save-widened
+         (beginning-of-line)
+         (let* ((table (cddr carve--verse-cache))
+                (depth (or (gethash (point) table)
+                           (puthash (point) (or (carve--read-verse-line) 'other)
+                                    table))))
+           (and (integerp depth) depth)))))
+
+(defun carve--read-verse-line ()
+  "Return the quote depth of the line block that has the line at point as text.
+Return nil when no line block owns the line or when it ends there."
+  (let* ((depth -1)
+         (width (carve--ask-hosts (point) (lambda (state pad)
+                                            (setq depth (1+ depth))
+                                            (carve--line-block-width state pad)))))
+    (and width
+         (not (and (looking-at (rx (zero-or-more (in " \t>")) (group (>= 3 ?:))
+                                   (zero-or-more (in " \t")) line-end))
+                   (>= (length (match-string 1)) width)))
+         depth)))
+
+(defun carve--search-outside-verse (re limit)
+  "Search for RE before LIMIT on a line that is no line of a line block."
+  (let (found)
+    (while (and (not found) (re-search-forward re limit t))
+      (setq found (save-match-data
+                    (save-excursion
+                      (goto-char (match-beginning 0))
+                      (not (carve--verse-line-p))))))
+    found))
 
 (defun carve--outdented-from-verbatim-p ()
   "Non-nil when the line at point follows the fence of an item, outdented."
@@ -770,31 +868,84 @@ That is a line indented past the marker (C2-B-154), or a comment."
                 ;; marker below it opens another item.
                 (not (and (eq kind 'marker) (> label 0))))))))
 
-(defconst carve--name-regexps
-  (mapcar (lambda (sigil)
-            (cons sigil
-                  (rx-to-string
-                   `(seq (or bol space (in "([*_~>}")
-                             (seq (or bol (not (in "="))) (in "\"'")))
-                         (group ,sigil (one-or-more (in "a-zA-Z0-9_-"))
-                                (zero-or-more "." (one-or-more (in "a-zA-Z0-9_-")))))
-                   t)))
-          '("@" "#"))
-  "The regexps for a mention and a tag, by sigil.
-A name starts behind a blank or a sign that opens or closes an element, and
-behind a quote mark that opens no attribute value.")
+(defun carve--letter-or-number-p (char &optional mark)
+  "Non-nil when CHAR is a Unicode letter or number, or a mark with MARK."
+  (memq (get-char-code-property (or char ?\s) 'general-category)
+        (if mark '(Lu Ll Lt Lm Lo Nd Nl No Mn Mc Me)
+          '(Lu Ll Lt Lm Lo Nd Nl No))))
+
+(defun carve--escaped-p (pos)
+  "Non-nil when an odd number of backslashes stands before POS."
+  (save-excursion
+    (goto-char pos)
+    (= 1 (% (abs (skip-chars-backward "\\\\")) 2))))
+
+(defconst carve--cross-reference-re
+  (rx "</#" (one-or-more (not (in "> \t\n"))) ">")
+  "A cross-reference, or the same text when its id has no target (C2-I-096).")
+
+(defun carve--in-cross-reference-p ()
+  "Non-nil when point is in the id of a cross-reference."
+  (save-excursion
+    (let ((here (1+ (point))))
+      ;; An id holds no blank; a longer one than this is not looked for.
+      (skip-chars-backward "^> \t\n" (max (point-min) (- here 200)))
+      (and (search-forward "</#" here t)
+           (progn (goto-char (match-beginning 0))
+                  (not (carve--escaped-p (point))))
+           (looking-at-p carve--cross-reference-re)))))
+
+(defun carve--name-end (sigil)
+  "Return the end of the name behind SIGIL at point, or nil when it is text."
+  (save-excursion
+    (let ((beg (point)))
+      (and (not (carve--letter-or-number-p (char-before)))
+           (not (carve--escaped-p beg))
+           (not (carve--in-cross-reference-p))
+           ;; The whole run has to end at a word edge (C2-I-092).
+           (looking-at (concat sigil "[a-zA-Z0-9_.-]+"))
+           (not (carve--letter-or-number-p (char-after (match-end 0)) t))
+           (looking-at (concat sigil "[a-zA-Z0-9_-]+\\(?:\\.[a-zA-Z0-9_-]+\\)*"))
+           (string-match-p "[a-zA-Z]" (match-string 0))
+           (progn (goto-char (match-end 0))
+                  (skip-chars-backward ".-")
+                  (point))))))
 
 (defun carve--fontify-name (sigil limit)
   "Search for a mention or tag with SIGIL between point and LIMIT."
-  (let ((re (cdr (assoc sigil carve--name-regexps)))
-        found)
-    (while (and (not found) (re-search-forward re limit t))
-      (when (and (string-match-p "[a-zA-Z]" (match-string 1))
-                 (not (looking-at-p "\\.?[[:alnum:]]")))
-        (setq found t))
-      ;; Resume after the sigil: a later name on the line may still qualify.
-      (unless found (goto-char (1+ (match-beginning 1)))))
+  (let (found)
+    (while (and (not found) (search-forward sigil limit t))
+      (let* ((beg (1- (point)))
+             (end (save-excursion (goto-char beg) (carve--name-end sigil))))
+        (when end
+          (goto-char end)
+          (set-match-data (list beg end beg end))
+          (setq found t))))
     found))
+
+(defun carve--fontify-cross-reference (limit)
+  "Search for a cross-reference between point and LIMIT.
+A pipe in the id is the label syntax of other languages, which is text."
+  (let (found)
+    (while (and (not found)
+                (re-search-forward carve--cross-reference-re limit t))
+      (setq found (not (or (string-match-p "|" (match-string 0))
+                           (carve--escaped-p (match-beginning 0))))))
+    found))
+
+(defun carve--start-inner-quotes ()
+  "Move to the inner quote markers in group 1 and return where they end.
+Markers past the nesting limit and those in the text of a line block are text."
+  (let ((beg (match-beginning 1)) (end (match-end 1))
+        (depth (save-match-data (or (carve--verse-line-p) carve--nesting-limit))))
+    (if (< depth 2)
+        ;; Font lock never searches an empty range, so leave none on the line.
+        (goto-char (line-end-position))
+      (goto-char beg)
+      (save-excursion
+        (or (and (re-search-forward ">\\(?: \\|$\\)" end t depth)
+                 (match-beginning 0))
+            end)))))
 
 (defun carve--fontify-block-opener (re limit &optional outside)
   "Search for RE before LIMIT on a line that opens a block.
@@ -804,7 +955,10 @@ to `carve--paragraph-state'."
   (let (found)
     (while (and (not found) (re-search-forward re limit t))
       (let ((data (match-data)))
-        (unless (save-excursion (carve--paragraph-state outside))
+        (unless (or (save-excursion (carve--paragraph-state outside))
+                    (let ((depth (carve--verse-line-p)))
+                      (and depth (not (and outside (> depth 0)))))
+                    (not (or outside (carve--nesting-room-p 0))))
           (setq found t))
         (set-match-data data)))
     found))
@@ -910,6 +1064,8 @@ A list marker does not interrupt a paragraph: below a text line it is text."
                                        (carve--item-marker-at-point))
                                      (not (looking-at carve--thematic-break-re))
                                      (not (carve--in-paragraph-p))
+                                     ;; The list and its item.
+                                     (carve--nesting-room-p 2)
                                      (carve--item-interrupts-p marker)
                                      marker))
                           (cdr carve--item-line-cache))))))))
@@ -980,11 +1136,91 @@ marker, 6 heading text, 7 a div fence, 8 its name and 9 a label."
                                    (funcall part 5 3) (funcall part 2 4))
                              limit)))))
 
+(defun carve--item-holds-block-p ()
+  "Non-nil when a block that takes no lazy line stands behind the marker here."
+  (save-excursion
+    (let (item)
+      (while (when-let* ((marker (carve--item-marker-at-point)))
+               (goto-char (nth 3 marker))
+               (skip-chars-forward " \t")
+               (setq item t)))
+      (and item
+           (or (eq (carve--line-kind) 'block)
+               (carve--heading-column)
+               (looking-at carve--leaf-extension-body-re))))))
+
+(defconst carve--body-line-re
+  (rx line-start
+      (or (seq (zero-or-more (in " \t")) (zero-or-more ">" " " (zero-or-more (in " \t")))
+               ":" (one-or-more " "))
+          (seq "[^" (one-or-more (not (in "]\n"))) "]:" (one-or-more " ")))
+      (not (in " \t\n")))
+  "A line that may open a description or a footnote with content.")
+
+(defun carve--body-line-content ()
+  "Return the start of the description or footnote content on this line.
+Return nil when the line opens neither."
+  (save-excursion
+    (beginning-of-line)
+    (save-match-data
+      (when (looking-at carve--body-line-re)
+        (let ((content (1- (match-end 0))))
+          (and (if (eq (char-after) ?\[)
+                   (carve--definition-line-p)
+                 (and (carve--description-line-p)
+                      (not (memq (carve--paragraph-state) '(para list)))))
+               content))))))
+
+(defun carve--definition-line-p ()
+  "Non-nil when a definition may stand on this line, which has no indentation.
+In a container or directly under text its line is text (C2-B-081)."
+  (save-excursion
+    (carve--verbatim-scan (point))
+    (and (not (carve--inside-div-p))
+         (not (carve--paragraph-state)))))
+
+(defun carve--fontify-body-line (limit)
+  "Search for a description or footnote with content between point and LIMIT.
+Group 1 is that content."
+  (let (found)
+    (while (and (not found) (re-search-forward carve--body-line-re limit t))
+      (let ((content (carve--body-line-content)) (end (line-end-position)))
+        (when content
+          (set-match-data (list content end content end))
+          (setq found t))
+        (goto-char end)))
+    found))
+
+(defun carve--fontify-definition (re limit)
+  "Search for RE, a definition at the start of a line, before LIMIT."
+  (let (found)
+    (while (and (not found) (re-search-forward re limit t))
+      (setq found (save-match-data
+                    (save-excursion (goto-char (match-beginning 0))
+                                    (carve--definition-line-p)))))
+    found))
+
+(defun carve--fontify-footnote-reference (limit)
+  "Search for a footnote reference between point and LIMIT.
+A label that looks like a definition gets no face where none can stand, even
+if the engine links it to a definition elsewhere."
+  (let (found)
+    (while (and (not found)
+                (re-search-forward (rx (group "[^" (one-or-more (not (in "]\n"))) "]"))
+                                   limit t))
+      (setq found
+            (save-match-data
+              (or (not (looking-at-p ": "))
+                  (string-match-p
+                   "[^ \t>]" (buffer-substring-no-properties
+                              (line-beginning-position) (match-beginning 0)))))))
+    found))
+
 (defun carve--item-table-start ()
-  "Return the first pipe when this line has a table row behind a list marker."
+  "Return the first pipe when this line has a table row behind a block marker."
   ;; Most item lines hold no pipe, and that is quick to see.
   (let ((pos (and (save-excursion (search-forward "|" (line-end-position) t))
-                  (carve--item-line-p))))
+                  (or (carve--item-line-p) (carve--body-line-content)))))
     (when pos
       (save-excursion
         (goto-char pos)
@@ -1024,7 +1260,8 @@ or at the start of the document it is prose too."
       (let ((data (match-data)))
         (when (save-excursion
                 (beginning-of-line)
-                (and (zerop (forward-line -1))
+                (and (not (carve--verse-line-p))
+                     (zerop (forward-line -1))
                      (looking-at carve--caption-host-re)))
           (set-match-data data)
           (throw 'caption t))))
@@ -1038,6 +1275,10 @@ or at the start of the document it is prose too."
          (group (one-or-more ,carve--attribute-block-rx))
          (zero-or-more (in " \t")) line-end))
   "Match a block-attribute line, a run of glued blocks (C2-B-093).")
+
+(defconst carve--attribute-run-re
+  (rx-to-string `(one-or-more ,carve--attribute-block-rx) t)
+  "A run of glued valid attribute blocks.")
 
 (defconst carve--opener-attribute-parts
   (let ((title (carve--quoted-rx "\""))
@@ -1147,8 +1388,15 @@ LENGTHS are the colon runs of the divs open below the line at POS.")
                   (looking-at "[ \t]*%%\\(?:[^%]\\|$\\)")))
       (if (looking-at (rx "+" (* (in " \t")) line-end)) (point) start))))
 
+(defvar-local carve--table-change nil
+  "The first position changed since the rows above it were last looked at.")
+
 (defun carve--verbatim-invalidate (beg _end _len)
   "Drop the cached verbatim regions at or after BEG."
+  (setq carve--table-change (min beg (or carve--table-change beg)))
+  ;; A deletion at the end of the buffer leaves no text to refontify.
+  (when (and font-lock-mode (= beg (point-max)) (> beg (point-min)))
+    (font-lock-flush (1- beg) beg))
   (when carve--verbatim-scanned
     (setq beg (carve--attachment-change-start beg)
           carve--verbatim-open nil)
@@ -2040,11 +2288,16 @@ A div is ((SIZE . HARD) . BODY), HARD non-nil for a hard-break container."
   "Return the line block width in STATE if PAD still belongs to it."
   (and (>= pad (or (carve--body-column-at state) 0)) (carve--replay-width state)))
 
-(defun carve--caption-position-p ()
-  "Return non-nil on the line directly below a caption host."
+(defun carve--caption-position-p (&optional comments)
+  "Return non-nil on the line directly below a caption host.
+With COMMENTS non-nil, comment lines may stand between the two."
   (save-excursion
     (beginning-of-line)
-    (and (zerop (forward-line -1)) (looking-at carve--caption-host-re))))
+    (let (moved)
+      (while (and (setq moved (zerop (forward-line -1)))
+                  comments
+                  (eq (carve--line-kind) 'comment)))
+      (and moved (looking-at carve--caption-host-re)))))
 
 (defun carve--paragraph-quote-depth ()
   "Return quote depth for paragraph content, or nil for another block."
@@ -2079,7 +2332,11 @@ A div is ((SIZE . HARD) . BODY), HARD non-nil for a hard-break container."
                                       (goto-char (match-end 0))))
                                   (skip-chars-forward " \t")
                                   (or (eolp) (eq (carve--line-kind) 'block))))))
-                    (or (memq kind '(text opener caption))
+                    (or (memq kind '(text opener))
+                        ;; Directly below a quote it describes the quote.
+                        (and (eq kind 'caption)
+                             (not (and (eq (carve--replay-paragraph state) 'quote)
+                                       (carve--caption-position-p))))
                         (and (eq kind 'marker)
                              (or (carve--lazy-body-marker-p state pad)
                                  (not (carve--ordered-interruption-p state pad)))))))
@@ -2808,6 +3065,17 @@ its place."
   "Return non-nil if POS already belongs to a fontified opaque block."
   (get-text-property pos 'carve-fence-body))
 
+(defun carve--search-outside-attributes (open limit)
+  "Search for the string OPEN before LIMIT and step over attribute blocks.
+A delimiter in a value pairs with nothing (C2-I-036)."
+  (let ((re (concat (regexp-quote open) "\\|{")) found)
+    (while (and (not found) (re-search-forward re limit t))
+      (if (equal (match-string-no-properties 0) open)
+          (setq found (point))
+        (goto-char (or (carve--attribute-run-end (match-beginning 0) limit)
+                       (match-end 0)))))
+    found))
+
 (defun carve--fontify-code-span (limit)
   "Search for a verbatim backtick run between point and LIMIT.
 Group 1 is the whole span, its delimiter runs included.
@@ -2822,7 +3090,7 @@ markup.
 AN UNPARTNERED RUN IS TEXT (C2-I-017), and the search goes on right after it:
 the engine renders `a \\=`x *b* y\\=' with a literal backtick and a bold run."
   (catch 'done
-    (while (search-forward "`" limit t)
+    (while (carve--search-outside-attributes "`" limit)
       (let* ((beg (1- (point)))
              (open-end (progn (skip-chars-forward "`" limit) (point)))
              (len (- open-end beg))
@@ -2866,7 +3134,7 @@ PARAGRAPH, not inside one line, and a `not-newline\\=' body left the second half
 of `a {% x\\=' + newline + `*b* %} z\\=' live: the emphasis inside a run that
 renders nothing came back bold."
   (catch 'done
-    (while (search-forward open limit t)
+    (while (carve--search-outside-attributes open limit)
       (let* ((beg (- (point) (length open)))
              (paragraph (carve--prose-end limit))
              (end (save-excursion
@@ -2964,7 +3232,8 @@ Point is on the first pipe, or on the `+\\=' of a continuation row."
           (if more "[ \t]*$" carve--table-row-tail-re)))))
 
 (defconst carve--table-candidate-re
-  (concat carve--table-line-re "\\|" carve--item-line-re)
+  (concat carve--table-line-re "\\|" carve--item-line-re "\\|"
+          carve--body-line-re)
   "The start of a line that may hold a table row.")
 
 (defun carve--fontify-table-row (limit)
@@ -2983,42 +3252,271 @@ Group 1 is the `+\\=' of a continuation row, group 2 runs to the last pipe."
           (throw 'row t))))
     nil))
 
-(defvar-local carve--table-above-cache nil
-  "The last answer of `carve--table-row-above-p', as (KEY . ANSWER).")
+(defconst carve--table-head-mark-re "=[ \t|<>?{~]"
+  "The mark of a header cell, behind its pipe.")
 
-(defun carve--table-row-above-p ()
-  "Non-nil when the table row at point has a row above it, comments aside."
+(defvar-local carve--table-merge-cache nil
+  "The tables read so far, as (TICK . TABLE).
+TABLE maps the start of a row to the pipes of its merged cells.")
+
+(defun carve--table-continues-p ()
+  "Return the start of the row above when this row belongs to the same table.
+Point is at the start of a table row.  Comment lines may stand between them."
+  (let ((depth (carve--quote-depth))
+        (pipe (and (looking-at carve--table-line-re) (match-beginning 1)))
+        (start (point)))
+    (when pipe
+      (save-excursion
+        (let (moved)
+          (while (and (setq moved (zerop (forward-line -1)))
+                      (looking-at
+                       "[ \t]*\\(?:> [ \t]*\\)*%%\\(?:[^%]\\|$\\)")))
+          (and moved
+               (= depth (carve--quote-depth))
+               (carve--table-row-p)
+               (or (<= (- (carve--table-start) (point)) (- pipe start))
+                   (carve--table-owner-continues-p start))
+               (point)))))))
+
+(defun carve--table-owner-continues-p (pos)
+  "Non-nil when the line at POS stands in the container of the table above."
+  (let ((owned t))
+    (carve--ask-hosts
+     pos (lambda (state pad)
+           (unless (>= pad (or (carve--body-column-at state) 0))
+             (setq owned nil))))
+    owned))
+
+(cl-defstruct (carve--cell (:constructor carve--cell (pipe header mark)))
+  "A table cell: its PIPE, whether it is a HEADER, and its span MARK or nil.
+OWNER is the cell it merges into or itself, SPAN the columns an owner takes and
+COVERED non-nil when the owner stands in a row above."
+  pipe header mark owner (span 1) covered)
+
+(defun carve--table-read-cells ()
+  "Return the cells of the table row at point, which is at its line start."
+  (save-excursion
+    (let ((end (carve--table-row-p)) cells)
+      (goto-char (carve--table-start))
+      ;; The `+\=' of a continuation row opens its first cell.
+      (when (eq (char-after) ?+) (push (carve--cell nil nil nil) cells))
+      (while (and (carve--table-next-pipe end) (< (point) end))
+        (let* ((pipe (1- (point)))
+               (header (and (looking-at carve--table-head-mark-re)
+                            (progn (forward-char 1) t))))
+          (push (carve--cell pipe header
+                             (and (looking-at carve--table-cell-re)
+                                  (char-after (match-beginning 1))))
+                cells)))
+      (nreverse cells))))
+
+(defun carve--table-append-cells (row more)
+  "Return ROW with the cells of the continuation row MORE past its last one.
+They are header cells when all of ROW are (C2-B-176)."
+  (let ((header (seq-every-p #'carve--cell-header row)))
+    (append row (mapcar (lambda (_) (carve--cell nil header nil))
+                        (seq-drop more (length row))))))
+
+(defun carve--table-read-rows ()
+  "Return the rows of the table below point, as (START . CELLS).
+Point is on the first row."
+  (save-excursion
+    (let ((rows (list (cons (point) (carve--table-read-cells))))
+          (last (point)))
+      (while (and (zerop (forward-line 1)) (not (eobp))
+                  (or (looking-at "[ \t]*\\(?:> [ \t]*\\)*%%\\(?:[^%]\\|$\\)")
+                      (and (carve--table-row-p)
+                           (eql (carve--table-continues-p) last))))
+        (when (carve--table-row-p)
+          (setq last (point))
+          (if (carve--table-more-cells-p)
+              (setcdr (car rows) (carve--table-append-cells
+                                  (cdar rows) (carve--table-read-cells)))
+            (push (cons last (carve--table-read-cells)) rows))))
+      (nreverse rows))))
+
+(defun carve--table-own-line-p ()
+  "Non-nil when only quote markers stand before the table row at point."
   (save-excursion
     (beginning-of-line)
-    (let ((key (list (buffer-chars-modified-tick) (point-min) (point)))
-          (depth (carve--quote-depth))
-          moved)
-      (unless (equal key (car carve--table-above-cache))
-        (while (and (setq moved (zerop (forward-line -1)))
-                    (looking-at
-                     "[ \t]*\\(?:> [ \t]*\\)*%%\\(?:[^%]\\|$\\)")))
-        (setq carve--table-above-cache
-              (cons key (and moved
-                             (= depth (carve--quote-depth))
-                             (carve--table-row-p)))))
-      (cdr carve--table-above-cache))))
+    (looking-at-p carve--table-line-re)))
 
-(defun carve--table-span-p (pipe marker)
-  "Non-nil when MARKER, alone in the cell after PIPE, has a cell to merge with.
-A `<\\=' merges with the cell on its left, unless that one has merged with the
-cell above it, and a `^\\=' merges with the one above."
-  (save-excursion
-    (let ((raised (looking-back (concat "|=?" carve--table-cell-blocks-re
-                                        "\\^[ \t]*|=?")
-                                (line-beginning-position))))
-      (beginning-of-line)
-      (let ((start (carve--table-start)))
-        (and start
-             (eq (char-after start) ?|)
-             (if (eq marker ?<)
-                 (and (< start pipe)
-                      (not (and raised (carve--table-row-above-p))))
-               (carve--table-row-above-p)))))))
+(defun carve--container-content ()
+  "Move behind the item, description and footnote markers of this line.
+Point is behind its quote markers.  Return the column of the last marker, or
+nil when there is none.  What it opens takes the lines indented past it."
+  (let ((body (carve--body-line-content)) item column)
+    (when body
+      (setq column (carve--source-column))
+      (goto-char body))
+    (while (setq item (carve--item-marker-at-point))
+      (setq column (carve--source-column))
+      (goto-char (nth 3 item))
+      (skip-chars-forward " \t"))
+    column))
+
+(defun carve--table-attribute-lines ()
+  "Return the attribute blocks above the table whose first row is at point.
+Each line is a string, the nearest one first.  Comments may stand between."
+  (let ((depth (carve--quote-depth)) lines top
+        (column (save-excursion
+                  (looking-at carve--table-line-re)
+                  (goto-char (match-beginning 1))
+                  (carve--source-column))))
+    (save-excursion
+      (while (and (not (eq top 'item))
+                  (zerop (forward-line -1))
+                  (= depth (carve--quote-depth))
+                  (save-excursion
+                    (let ((start (point)) marker)
+                      (looking-at "[ \t]*\\(?:> [ \t]*\\)*")
+                      (goto-char (match-end 0))
+                      (setq marker (carve--container-content))
+                      (cond
+                       ((and marker (<= column marker)) nil)
+                       ((looking-at (concat "\\(" carve--attribute-run-re "\\)[ \t]*$"))
+                        (push (match-string-no-properties 1) lines)
+                        (setq top (if marker 'item start)))
+                       (t (and (not marker)
+                               (looking-at "%%\\(?:[^%]\\|$\\)"))))))))
+      ;; Directly under text the first of them is text, and so are the others.
+      (and lines
+           (or (eq top 'item)
+               (progn (goto-char top) (not (carve--paragraph-state))))
+           (nreverse lines)))))
+
+(defun carve--attribute-value (key blocks)
+  "Return the last value of KEY in the attribute BLOCKS, a string, or nil.
+A key without a value has the empty one, and case does not count."
+  (let ((pos 0) value)
+    (while (string-match
+            (rx (or (seq (group (in "a-zA-Z_") (zero-or-more (in "a-zA-Z0-9_-")))
+                         (opt "="
+                              (or (seq "\"" (group (zero-or-more (or (seq "\\" not-newline)
+                                                                     (not (in "\"\\"))))) "\"")
+                                  (seq "'" (group (zero-or-more (or (seq "\\" not-newline)
+                                                                    (not (in "'\\"))))) "'")
+                                  (group (zero-or-more (not (in " }")))))))
+                    (one-or-more (not (in " {}")))))
+            blocks pos)
+      (setq pos (match-end 0))
+      (when (and (match-beginning 1)
+                 (string-equal (downcase (match-string 1 blocks)) key))
+        (setq value (or (match-string 2 blocks) (match-string 3 blocks)
+                        (match-string 4 blocks) ""))))
+    value))
+
+(defun carve--table-count (lines key)
+  "Return the row count of KEY in the attribute LINES, the nearest one first."
+  (let ((value (seq-some (lambda (line) (carve--attribute-value key line)) lines)))
+    (cond ((null value) nil)
+          ((string-empty-p value) 1)
+          ((string-match-p "\\`[0-9]+\\'" value) (string-to-number value)))))
+
+(defun carve--table-body-counts (lines)
+  "Return the row counts of `body-rows' in the attribute LINES."
+  (let ((value (seq-some (lambda (line) (carve--attribute-value "body-rows" line))
+                         lines)))
+    (and value
+         (string-match-p "\\`[ \t]*[0-9]+\\(?:[ \t]*,[ \t]*[0-9]+\\)*[ \t]*\\'" value)
+         (mapcar #'string-to-number (split-string value "," t)))))
+
+(defun carve--table-head-row-p (cells above)
+  "Non-nil when CELLS, the row below the row ABOVE, are all header cells.
+A mark that joins a cell is part of that cell (C2-B-174)."
+  (let ((column 0) header plain)
+    (dolist (cell cells)
+      (let ((upper (nth column above)))
+        (cond ((carve--cell-header cell) (setq header t))
+              ((and (eq (carve--cell-mark cell) ?<) (> column 0)))
+              ((and (eq (carve--cell-mark cell) ?^) upper
+                    (= 1 (carve--cell-span (carve--cell-owner upper)))))
+              (t (setq plain t))))
+      (setq column (1+ column)))
+    (and header (not plain))))
+
+(defun carve--table-merge-row (cells above)
+  "Set the owners of CELLS and return the pipes of those that merge.
+ABOVE is the row above in the same group, or nil (C2-B-172)."
+  (let (left pipes)
+    (dolist (cell cells)
+      (let* ((upper (pop above))
+             (owner (pcase (carve--cell-mark cell)
+                      (?< (and left (not (carve--cell-covered left))
+                               (carve--cell-owner left)))
+                      (?^ (and upper
+                               (= 1 (carve--cell-span (carve--cell-owner upper)))
+                               (carve--cell-owner upper))))))
+        (setf (carve--cell-owner cell) (or owner cell))
+        (when owner
+          (push (carve--cell-pipe cell) pipes)
+          (if (eq (carve--cell-mark cell) ?^)
+              (setf (carve--cell-covered cell) t)
+            (setf (carve--cell-span owner) (1+ (carve--cell-span owner)))))
+        (setq left cell)))
+    pipes))
+
+(defun carve--table-body-starts (first last counts)
+  "Return the first row of each body from row FIRST to LAST.
+COUNTS are the values of `body-rows', which have to add up to all of them."
+  (let ((row first))
+    (and (= (apply #'+ counts) (- last first))
+         (mapcar (lambda (count) (setq row (+ row count))) counts))))
+
+(defun carve--table-merge (rows cache)
+  "Record the merged cells of ROWS, the table at point, in CACHE."
+  (let* ((total (length rows))
+         (lines (and (carve--table-own-line-p) (carve--table-attribute-lines)))
+         (head (carve--table-count lines "header-rows"))
+         (tail (or (carve--table-count lines "footer-rows") 0))
+         (index 0) (open t) foot above starts)
+    (dolist (row rows)
+      (let ((header (if head (< index head)
+                      (and open (carve--table-head-row-p (cdr row) above)))))
+        (when (and open (not header))
+          ;; The head takes its rows before the foot does.
+          (setq foot (max index (- total tail))
+                starts (carve--table-body-starts
+                        index foot (carve--table-body-counts lines))
+                above nil))
+        (when (or (eql index foot) (memql index starts))
+          (setq above nil))
+        (setq open header)
+        (puthash (car row) (or (carve--table-merge-row (cdr row) above) 'none)
+                 cache)
+        (setq above (cdr row) index (1+ index))))))
+
+(defun carve--table-change-start ()
+  "Return the start of the changed table when its row counts reach upwards.
+The last rows of a table with `footer-rows' or `body-rows' decide how the
+rows above them are grouped.  Forget the change and return nil elsewhere."
+  (prog1 (carve--save-widened
+           (goto-char (min carve--table-change (point-max)))
+           (beginning-of-line)
+           (let ((case-fold-search t) top)
+             (while (and (zerop (forward-line -1))
+                         (looking-at-p ".*\\(?:|\\|%%\\|}[ \t]*$\\)"))
+               (when (save-excursion
+                       (re-search-forward "\\(?:footer\\|body\\)-rows"
+                                          (line-end-position) t))
+                 (setq top (point))))
+             top))
+    (setq carve--table-change nil)))
+
+(defun carve--table-merged-cells ()
+  "Return the pipes of the cells that a span mark merges in the row at point."
+  (carve--save-widened
+    (beginning-of-line)
+    (let ((tick (buffer-chars-modified-tick)) (row (point)) pipes)
+      (unless (eql tick (car carve--table-merge-cache))
+        (setq carve--table-merge-cache (cons tick (make-hash-table))))
+      (unless (gethash row (cdr carve--table-merge-cache))
+        (let (above)
+          (while (setq above (carve--table-continues-p)) (goto-char above)))
+        (carve--table-merge (carve--table-read-rows)
+                            (cdr carve--table-merge-cache)))
+      (setq pipes (gethash row (cdr carve--table-merge-cache)))
+      (and (listp pipes) pipes))))
 
 (defun carve--table-more-cells-p ()
   "Non-nil when the table row at point is a continuation row."
@@ -3035,11 +3533,10 @@ marker in the cell it opens, group 3 the attribute blocks of that cell."
     (let ((beg (1- (point))) (end (point)) (span (list nil nil)) attributes)
       (when (and (< (point) limit)
                  (not (carve--table-more-cells-p)))
-        (when (looking-at "=[ \t|<>?{~]")
+        (when (looking-at carve--table-head-mark-re)
           (forward-char 1))
-        (when (and (looking-at carve--table-cell-re)
-                   (carve--table-span-p beg (char-after (match-beginning 1))))
-          (looking-at carve--table-cell-re)
+        (when (and (memq beg (carve--table-merged-cells))
+                   (looking-at carve--table-cell-re))
           (setq span (list (match-beginning 1) (match-end 1))))
         (when (looking-at carve--table-alignment-re)
           (goto-char (match-end 0)))
@@ -3159,12 +3656,28 @@ Do not look past LIMIT."
           (setq found t))))
     found))
 
+(defun carve--attribute-run-end (pos limit)
+  "Return the end of the attribute blocks starting at POS, or nil.
+Do not look past LIMIT.  A pipe that ends a table cell cuts the braces apart."
+  (save-match-data
+    (save-excursion
+      (goto-char pos)
+      (let ((end (and (looking-at carve--attribute-run-re) (match-end 0))))
+        (and end
+             (<= end limit)
+             (not (carve--escaped-p pos))
+             (not (and (search-forward "|" end t)
+                       (progn (goto-char pos) (carve--table-next-pipe end))
+                       (progn (beginning-of-line) (carve--table-row-p))))
+             end)))))
+
 (defun carve--opaque-end (pos limit)
-  "Return the end of a link, image or autolink starting at POS, or nil.
+  "Return the end of a link, image, autolink or attribute run at POS, or nil.
 Do not look past LIMIT."
   (pcase (char-after pos)
     ((or ?\[ ?!) (carve--link-end pos limit))
-    (?< (carve--autolink-end pos limit))))
+    (?< (carve--autolink-end pos limit))
+    (?{ (carve--attribute-run-end pos limit))))
 
 (defun carve--prefix-at-p (string pos end)
   "Return non-nil when STRING begins at POS and ends by END."
@@ -3365,9 +3878,7 @@ not escaped."
                                        ":"))
                        (= (match-end 0) pos)))
            (progn (backward-char)
-                  (not (memq (get-char-code-property (or (char-before) ?\s)
-                                                     'general-category)
-                             '(Lu Ll Lt Lm Lo Nd Nl No))))
+                  (not (carve--letter-or-number-p (char-before))))
            (zerop (% (- (point) (progn (skip-chars-backward "\\\\")
                                        (point)))
                      2))))))
@@ -3378,6 +3889,7 @@ not escaped."
    ((memq (char-before beg) '(?\] ?\) ?* ?/ ?_ ?~ ?= ?` ?\} ?>)))
    ;; A colon only as the end of a `:name:' symbol.
    ((eq (char-before beg) ?:) (carve--symbol-ends-at-p beg))
+   ((carve--verse-line-p) nil)
    ;; The line-position hosts read the whole line, so only here.
    (t (let* ((prefix (buffer-substring-no-properties
                       (line-beginning-position) beg))
@@ -3407,9 +3919,22 @@ not escaped."
           (goto-char (1+ beg)))))
     nil))
 
-(defconst carve--attribute-run-re
-  (rx-to-string `(one-or-more ,carve--attribute-block-rx) t)
-  "A run of glued valid attribute blocks.")
+(defun carve--fontify-literal-attributes (limit)
+  "Search for an attribute block that is text between point and LIMIT.
+Nothing in it is markup (C2-I-036), so it takes the face of the text around."
+  (let (found)
+    (while (and (not found) (search-forward "{" limit t))
+      (let* ((beg (1- (point)))
+             (face (get-text-property beg 'face))
+             (end (and (or (null face) (carve--emphasis-face-p face)
+                           (eq face 'carve-link-text-face))
+                       (carve--attribute-run-end beg (line-end-position)))))
+        (when end
+          (when (< (next-single-property-change beg 'face nil end) end)
+            (set-match-data (list beg end))
+            (setq found t))
+          (goto-char end))))
+    found))
 
 (defun carve--fontify-element-attributes (limit)
   "Search for an attribute run behind a fontified element between point and LIMIT.
@@ -3636,6 +4161,7 @@ Without one the line is paragraph text, inside a quote or out of it."
             (term (equal (match-string 1) "::")))
         (when (save-match-data
                 (and (carve--description-line-p)
+                     (carve--nesting-room-p 1)
                      ;; A term under text is text (U-004, U-009); a `:'
                      ;; line under a term's lazy line is still its description.
                      (not (memq (save-excursion (carve--paragraph-state))
@@ -3643,6 +4169,21 @@ Without one the line is paragraph text, inside a quote or out of it."
           (setq found t))
         (set-match-data data)))
     found))
+
+(defconst carve--item-part-keyword
+  '(carve--fontify-item-part
+     (progn (goto-char (match-beginning 1)) (match-end 1))
+     nil
+     (1 'carve-list-marker-face nil t)
+     (2 'carve-attribute-face nil t)
+     (3 'carve-markup-face nil t)
+     (4 'carve-blockquote-face nil t)
+     (5 'carve-markup-face nil t)
+     (6 'carve-heading-face nil t)
+     (7 'carve-admonition-face nil t)
+     (8 'carve-admonition-face nil t)
+     (9 'carve-link-text-face nil t))
+  "The anchored rule for the markers and blocks in group 1 of a line.")
 
 (defconst carve-font-lock-keywords
   `(
@@ -3682,19 +4223,7 @@ Without one the line is paragraph text, inside a quote or out of it."
 
     ;; List items: every marker and task box of the line, and the block that
     ;; opens behind them.  `+' is not a bullet (PART 9 §17).
-    (carve--fontify-item-line
-     (carve--fontify-item-part
-      (progn (goto-char (match-beginning 1)) (match-end 1))
-      nil
-      (1 'carve-list-marker-face nil t)
-      (2 'carve-attribute-face nil t)
-      (3 'carve-markup-face nil t)
-      (4 'carve-blockquote-face nil t)
-      (5 'carve-markup-face nil t)
-      (6 'carve-heading-face nil t)
-      (7 'carve-admonition-face nil t)
-      (8 'carve-admonition-face nil t)
-      (9 'carve-link-text-face nil t)))
+    (carve--fontify-item-line ,carve--item-part-keyword)
 
     ;; Comment line.
     ;; A `%%' run at the start of a line, to end of line.  It paints the fence
@@ -3746,10 +4275,12 @@ Without one the line is paragraph text, inside a quote or out of it."
     ;; It has always done so, which is why the caption position already works
     ;; here; making it exact needs a real container model, which is
     ;; tree-sitter-carve's job rather than font-lock's.
-    (,(rx line-start (zero-or-more (in " \t")) (group (>= 3 ?:))
-          (one-or-more " ")
-          (group "figure")
-          (zero-or-more (in " \t")) line-end)
+    ((lambda (limit)
+       (carve--search-outside-verse
+        ,(rx line-start (zero-or-more (in " \t")) (group (>= 3 ?:))
+             (one-or-more " ")
+             (group "figure")
+             (zero-or-more (in " \t")) line-end) limit))
      (1 'carve-figure-group-face)
      (2 'carve-figure-group-face))
 
@@ -3763,10 +4294,12 @@ Without one the line is paragraph text, inside a quote or out of it."
     ;; indistinguishable from a fence with no type at all.  The separator is a
     ;; space run and never a tab, for the reason spelled out on the figure rule
     ;; above.
-    (,(rx line-start (zero-or-more (in " \t")) (group (>= 3 ?:))
-          (one-or-more " ")
-          (group "\\")
-          (zero-or-more (in " \t")) line-end)
+    ((lambda (limit)
+       (carve--search-outside-verse
+        ,(rx line-start (zero-or-more (in " \t")) (group (>= 3 ?:))
+             (one-or-more " ")
+             (group "\\")
+             (zero-or-more (in " \t")) line-end) limit))
      (1 'carve-admonition-face)
      (2 'carve-admonition-face))
 
@@ -3777,10 +4310,12 @@ Without one the line is paragraph text, inside a quote or out of it."
     ;; container this is.  It has to precede the generic rule below for the
     ;; reason the backslash does: `>' is outside that rule's kind-word class, so
     ;; the class matched empty and an admonition claimed the fence.
-    (,(rx line-start (zero-or-more (in " \t")) (group (>= 3 ?:))
-          (one-or-more " ")
-          (group ">")
-          (zero-or-more (in " \t")) line-end)
+    ((lambda (limit)
+       (carve--search-outside-verse
+        ,(rx line-start (zero-or-more (in " \t")) (group (>= 3 ?:))
+             (one-or-more " ")
+             (group ">")
+             (zero-or-more (in " \t")) line-end) limit))
      (1 'carve-blockquote-face)
      (2 'carve-blockquote-face))
 
@@ -3790,10 +4325,12 @@ Without one the line is paragraph text, inside a quote or out of it."
     ;; and the pipe were already painted at column zero - but only there.  An
     ;; INDENTED `::: |' fell through to the table rule, which took the pipe for
     ;; a cell delimiter: a verse container read as a one-column table.
-    (,(rx line-start (zero-or-more (in " \t")) (group (>= 3 ?:))
-          (one-or-more " ")
-          (group "|")
-          (zero-or-more (in " \t")) line-end)
+    ((lambda (limit)
+       (carve--search-outside-verse
+        ,(rx line-start (zero-or-more (in " \t")) (group (>= 3 ?:))
+             (one-or-more " ")
+             (group "|")
+             (zero-or-more (in " \t")) line-end) limit))
      (1 'carve-admonition-face)
      (2 'carve-admonition-face))
 
@@ -3801,12 +4338,15 @@ Without one the line is paragraph text, inside a quote or out of it."
     ;; A name may be glued (`:::note'); a title, label or sigil needs the
     ;; spaces, so `:::[x]', `:::"T"' and `:::>' are text (C2-B-119).  Words
     ;; glued behind a name (`:::note[x]') still open it, as carve-js reads it.
-    (,(rx line-start (zero-or-more (in " \t")) (group (>= 3 ?:))
-          (or (seq (zero-or-more " ")
-                   (group (one-or-more (in "a-zA-Z0-9_-"))))
-              (seq (zero-or-more " ") line-end)
-              " ")
-          (zero-or-more not-newline) line-end)
+    ((lambda (limit)
+       (carve--search-outside-verse
+        ,(rx line-start (zero-or-more (in " \t")) (group (>= 3 ?:))
+             (or (seq (zero-or-more " ")
+                      (group (one-or-more (in "a-zA-Z0-9_-"))))
+                 (seq (zero-or-more " ") line-end)
+                 " ")
+             (zero-or-more not-newline) line-end)
+        limit))
      (1 'carve-admonition-face)
      (2 'carve-admonition-face nil t))
 
@@ -3849,7 +4389,7 @@ Without one the line is paragraph text, inside a quote or out of it."
     (,(rx line-start (zero-or-more (in " \t")) ">" " "
           (group (one-or-more (zero-or-more " ") ">" (or " " line-end))))
      (,(rx (group ">") (or " " line-end))
-      (progn (goto-char (match-beginning 1)) (match-end 1))
+      (carve--start-inner-quotes)
       nil
       (1 'carve-blockquote-face)))
 
@@ -3899,6 +4439,9 @@ Without one the line is paragraph text, inside a quote or out of it."
         limit))
      (1 'carve-markup-face))
 
+    ;; The block that opens behind the marker of a description or a footnote.
+    (carve--fontify-body-line ,carve--item-part-keyword)
+
     ;; Leaf extension line: ::name[label]{attrs} alone on its line.  Not an
     ;; interrupter: under paragraph text it is text (C2-B-238, C2-B-239).
     ((lambda (limit)
@@ -3911,16 +4454,16 @@ Without one the line is paragraph text, inside a quote or out of it."
     ;; Snippet definition: {$name}: value.  A lazy line of the text above
     ;; stays text, as the other definitions do.
     ((lambda (limit)
-       (carve--fontify-block-opener carve--snippet-definition-re limit))
+       (carve--fontify-definition carve--snippet-definition-re limit))
      (1 'carve-markup-face)
      (2 'carve-snippet-face)
      (3 'carve-markup-face))
 
     ;; Footnote definition: [^id]:
     ((lambda (limit)
-       (carve--fontify-block-opener
-        ,(rx line-start (zero-or-more (in " \t"))
-             (group "[^" (one-or-more (not (in "]\n"))) "]" ":"))
+       (carve--fontify-definition
+        ,(rx line-start (group "[^" (one-or-more (not (in "]\n"))) "]:")
+             (one-or-more " ") (not (in " \t\n")))
         limit))
      (1 'carve-footnote-face))
 
@@ -3933,7 +4476,7 @@ Without one the line is paragraph text, inside a quote or out of it."
     ;; reference LINK, one construct over (markup-carve/emacs-carve#19).
     ;; An indented one is text.
     ((lambda (limit)
-       (carve--fontify-block-opener
+       (carve--fontify-definition
         ,(rx-to-string
           `(seq line-start
                 (group "[" (not (in "^]\n")) (zero-or-more (not (in "]\n"))) "]" ":")
@@ -3955,8 +4498,8 @@ Without one the line is paragraph text, inside a quote or out of it."
     ;; bracketed term holding a space or a dot is not a definition and the line
     ;; stays prose, so the character class is what does the rejecting.
     ((lambda (limit)
-       (carve--fontify-block-opener
-        ,(rx line-start (zero-or-more (in " \t"))
+       (carve--fontify-definition
+        ,(rx line-start
              (group "*[" (one-or-more (in "a-zA-Z0-9")) "]" ":")
              (one-or-more " ") (not (in " \t\n")))
         limit))
@@ -3964,7 +4507,7 @@ Without one the line is paragraph text, inside a quote or out of it."
 
     ;; Footnote reference.
     ;; [^id], a reference to a footnote defined elsewhere.
-    (,(rx (group "[^" (one-or-more (not (in "]\n"))) "]"))
+    (carve--fontify-footnote-reference
      (1 'carve-footnote-face))
 
     ;; Inline footnote.
@@ -4019,8 +4562,8 @@ Without one the line is paragraph text, inside a quote or out of it."
      (6 'carve-markup-face))
 
     ;; Cross-reference: </#id>
-    (,(rx (group "</#" (one-or-more (not (in ">\n"))) ">"))
-     (1 'carve-url-face))
+    (carve--fontify-cross-reference
+     (0 'carve-url-face))
 
     ;; Inline link.
     ;; [text](url), and the titled form.
@@ -4356,7 +4899,7 @@ Without one the line is paragraph text, inside a quote or out of it."
         ,(rx line-start (zero-or-more (in " \t"))
              (zero-or-more ">" " " (zero-or-more (in " \t")))
              (group (>= 3 ?*)) (zero-or-more (in " \t")) line-end)
-        limit))
+        limit 0))
      (1 'carve-markup-face))
 
     ;; Any other attribute block, `{key=val}' or `{key}'.  It comes this late
@@ -4401,7 +4944,12 @@ Without one the line is paragraph text, inside a quote or out of it."
 
     ;; Typographic symbols: (tm) +-.  `(c)' and `(r)' are text (carve#4808).
     (,(rx (group (or "(tm)" "+-")))
-     (1 'carve-typographic-face)))
+     (1 'carve-typographic-face))
+
+    ;; An attribute block with no element in front.  Last, because it takes the
+    ;; faces of the rules above back off.
+    (carve--fontify-literal-attributes
+     (0 (get-text-property (match-beginning 0) 'face) t)))
   "Font-lock keywords for `carve-mode'.")
 
 ;;;; Constructs this mode does not fontify, and why
@@ -4614,6 +5162,10 @@ can reach."
        ((eq char ?\[) (carve--propertize-label end))
        ((and (eq char ?{) (memq (char-after (1+ (point))) '(?% ?#)))
         (carve--propertize-braced-comment end))
+       ((eq char ?{)
+        (let ((close (carve--attribute-run-end (point) end)))
+          (when close (carve--inert-percent (point) close))
+          (goto-char (or close (1+ (point))))))
        ((eq char ?%) (carve--propertize-percent end))
        (t (forward-char 1))))))
 
@@ -4755,11 +5307,15 @@ FIRST is as `carve--item-prefix-active-p' takes it."
        (let ((depth (carve--quote-depth)))
          (or (zerop depth) (carve--quote-active-p depth)))))
 
-(defun carve--search-div (regexp limit)
-  "Search for REGEXP before LIMIT, ignoring lazy quote markers."
+(defun carve--search-div (regexp limit &optional levels)
+  "Search for REGEXP before LIMIT, ignoring lazy quote markers and verse.
+The match opens LEVELS blocks, 1 when that is nil."
   (let (found)
     (while (and (not found) (re-search-forward regexp limit t))
-      (setq found (save-match-data (carve--active-prefix-p))))
+      (setq found (save-match-data
+                    (and (carve--nesting-room-p (or levels 1))
+                         (not (carve--verse-line-p))
+                         (carve--active-prefix-p)))))
     found))
 
 (defconst carve--div-boundary-re
@@ -4779,7 +5335,9 @@ inline run crosses the end of a row."
     (when (carve--table-start)
       (let* ((start (point))
              (pipe (carve--table-start))
-             (end (save-excursion (goto-char pipe) (carve--table-row-end)))
+             (end (and (not (carve--verse-line-p))
+                       (carve--nesting-room-p 0)
+                       (save-excursion (goto-char pipe) (carve--table-row-end))))
              (tick (buffer-chars-modified-tick)))
         (when (and end (> (carve--quote-depth) 0))
           (unless (eq tick (car carve--table-row-cache))
@@ -4938,6 +5496,12 @@ every one of them its opener and its closer."
       (let ((stop (carve--prose-end (point-max))))
         (when (> stop font-lock-end)
           (setq font-lock-end stop
+                changed t))))
+    (when (and carve--table-change
+               (<= font-lock-beg carve--table-change font-lock-end))
+      (let ((table (carve--table-change-start)))
+        (when (and table (< table font-lock-beg))
+          (setq font-lock-beg table
                 changed t))))
     ;; AN UNTERMINATED FENCE REACHES THE END OF THE DOCUMENT, and a paragraph
     ;; bound is nowhere near far enough.  Widening to paragraphs is right for

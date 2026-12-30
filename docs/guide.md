@@ -5,7 +5,7 @@ markup language for documents and the web whose mnemonic is "the markup looks li
 
 `carve-mode` provides syntax highlighting, a `%%` comment syntax, an imenu
 index of headings, outline support, and an optional preview command for `.crv`
-files. This branch follows Carve 0.2; see [Carve 0.2](#carve-02) for what
+files. It follows Carve 0.2; see [Carve 0.2](#carve-02) for what
 changed from 0.1.
 
 ## Features
@@ -51,8 +51,8 @@ changed from 0.1.
   attribute block or a `%%` comment. A pipe that is escaped or inside a code
   span is cell text, `|=` is a header mark only before a blank, a pipe or an
   alignment (`|=SUM(A1)|` is data), and `^` or `<` is a span marker only alone
-  in a cell that has a row above it or a cell to its left (columns are not
-  counted). A `^` in the first body row is text to the engine, but it has the face too.
+  in a cell that has a cell to merge with: the one above in the same head, body
+  or foot, or the one to its left.
 - Footnotes: references `[^id]`, inline footnotes `^[text]`, and definitions
   `[^id]: ...`.
 - Snippets: definitions `{$name}: value` at column 0 and uses `{{ $name }}`,
@@ -61,7 +61,8 @@ changed from 0.1.
 - Frontmatter blocks (`---`, `--- toml`, `---json`, ...) at the document
   start. Without a closing `---` the block runs to the end of the buffer.
 - Mentions `@name` and tags `#tag` (a name holds a letter, so `#123` is
-  text), inline extensions `:name[content]`, and
+  text) behind any character but a letter, a digit or a backslash, inline
+  extensions `:name[content]`, and
   CriticMarkup `{+ins+}` `{-del-}` `{# comment #}`.
 - The braced (forced) spellings `{*x*}` `{/x/}` `{_x_}` `{~x~}` `{=x=}`, each
   in the face of the mark it means, and the combined `/*bold italic*/`.
@@ -82,7 +83,7 @@ changed from 0.1.
 Put `carve-mode.el` on your `load-path` and require it:
 
 ```elisp
-(add-to-list 'load-path "/path/to/carve-emacs")
+(add-to-list 'load-path "/path/to/emacs-carve")
 (require 'carve-mode)
 ```
 
@@ -92,7 +93,7 @@ Files ending in `.crv` then open in `carve-mode` automatically.
 
 ```elisp
 (use-package carve-mode
-  :load-path "/path/to/carve-emacs"
+  :load-path "/path/to/emacs-carve"
   :mode "\\.crv\\'")
 ```
 
@@ -245,8 +246,8 @@ so give it a `:carve` section of its own.
 ## Export
 
 Export comes from carve-lsp, not from `carve-mode`: without the language server
-there is nothing to export with. carve-lsp after 0.1.15 offers three source
-actions on a `.crv` buffer:
+there is nothing to export with. carve-lsp has three source actions for a `.crv`
+buffer:
 
 | Action | Writes |
 | --- | --- |
@@ -259,20 +260,29 @@ Carve-lsp 0.2 writes Markdown through the Carve 0.2 writer registry.
 Pick one with `M-x eglot-code-actions` (eglot) or `M-x lsp-execute-code-action`
 (lsp-mode). The Markdown and HTML actions are offered only to a client that can
 create files from a workspace edit. lsp-mode can; the eglot that ships with
-Emacs 29 cannot, so there the menu shows only **Export as PDF**. If a text
-export leaves the target as an unsaved buffer, save it to write the file.
+Emacs 29 and 30 cannot, so there the menu shows neither. If a text export leaves
+the target as an unsaved buffer, save it to write the file.
 
-**Export as PDF** is run by the server and writes the file itself. It uses
+**Export as PDF** works with both clients, but the server offers it only when
+`carve-lsp-settings` turns it on:
+
+```elisp
+(setq carve-lsp-settings '((pdfExportCommand . t)))
+(carve-lsp-setup)
+```
+
+The server runs this export and writes the file itself. It uses
 `crv2pdf` from [carve-pdf](https://github.com/markup-carve/carve-pdf) when that
 is on `PATH` (clone it and run `make install`), which gives the better page
 layout. Otherwise it prints the rendered HTML with an installed Chrome,
 Chromium or Edge in headless mode. Neither tool comes with carve-lsp. To point
-at a specific executable, set the `pdf` keys in `carve-lsp-settings` before
-calling `carve-lsp-setup`:
+at a specific executable, add the `pdf` keys to the same setting before calling
+`carve-lsp-setup`:
 
 ```elisp
 (setq carve-lsp-settings
-      '((pdf . ((crv2pdfPath . "/path/to/crv2pdf")
+      '((pdfExportCommand . t)
+        (pdf . ((crv2pdfPath . "/path/to/crv2pdf")
                 (browserPath . "/path/to/chromium")))))
 (carve-lsp-setup)
 ```
@@ -284,7 +294,7 @@ is found. A failed export shows the tool's error output.
 
 ## Carve 0.2
 
-This branch reads Carve 0.2. The spec's `spec/0.2/UPGRADING.md` lists every
+`carve-mode` reads Carve 0.2. The spec's `spec/0.2/UPGRADING.md` lists every
 source change; these are the ones the highlighting shows:
 
 - `=` headings sit beside `#` headings.
