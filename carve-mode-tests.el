@@ -451,12 +451,12 @@ marker - and a tab does not separate (markup-carve/carve#525)."
   (dolist (src '("[x]{.c}" "[x](u){.c}" "![a](i){.c}" "*b*{.c}"
                  "/i/{.c}" "_u_{.c}" "~s~{.c}" "=h={.c}"
                  "`c`{.c}" "{^s^}{.c}" "{,s,}{.c}"
-                 "<https://a.b>{.c}" ":sym:{.c}"))
+                 "<https://a.b>{.c}" ":sym:{.c}" "[^1]{.c}"))
     (should (carve-test--face-includes
              (carve-test--face-at (concat src "\n") "{.c}")
              'carve-attribute-face)))
   (dolist (src '("word{.c}" "a {.c} b" "*b* {.c}" "{.c} x"
-                 "\"q\"{.c}" "[^1]{.c}"))
+                 "\"q\"{.c}"))
     (should-not (carve-test--face-includes
                  (carve-test--face-at (concat src "\n") "{.c}")
                  'carve-attribute-face))))
@@ -551,10 +551,10 @@ marker - and a tab does not separate (markup-carve/carve#525)."
   (dolist (case '(("| a \\|\n+ b |\n" . "") ("| A |\n> + B |\n" . "||")
                   ("| A |\n%% note\n+ B |\n" . "||+|")
                   ("| A |\n+ x \\|\n%% note\n+ B |\n" . "||")
-                  ("- > | A |\n  > + B |\n" . "+|")
-                  ("- - > | A |\n > + C |\n" . "")
-                  ("  - | A |\n\t+ B |\n" . "+|")
-                  ("-{title=\"a > b\"} | A |\n  + B |\n" . "+|")
+                  ("- > | A |\n  > + B |\n" . "||+|")
+                  ("- - > | A |\n > + C |\n" . "||")
+                  ("  - | A |\n\t+ B |\n" . "||+|")
+                  ("-{title=\"a > b\"} | A |\n  + B |\n" . "||+|")
                   ("> | A |\n%% note\n> + B |\n" . "||+|")
                   ("| A |\n\n+ B |\n" . "||")
                   ("| x | y |\n+ a |= b |\n" . "|||+||")
@@ -864,13 +864,16 @@ the closing braces as a selector."
                  "@a1")))
 
 (ert-deftest carve-test-initials-are-not-list-markers ()
-  "A letter or roman marker with a dot needs two spaces (carve#4811)."
+  "A capital letter or roman marker with a dot needs two spaces."
   (should-not (carve-test--face-at "J. R. R. Tolkien wrote it\n" "J."))
-  (should-not (carve-test--face-at "e. g. foo\n" "e."))
+  (should-not (carve-test--face-at "IV. x\n" "IV."))
+  (should-not (carve-test--face-at "ab. x\n" "ab."))
   (should (carve-test--face-includes
-           (carve-test--face-at "a.  first\n" "a.") 'carve-list-marker-face))
+           (carve-test--face-at "A.  first\n" "A.") 'carve-list-marker-face))
   (should (carve-test--face-includes
-           (carve-test--face-at "iv.  fourth\n" "iv.") 'carve-list-marker-face))
+           (carve-test--face-at "a. first\n" "a.") 'carve-list-marker-face))
+  (should (carve-test--face-includes
+           (carve-test--face-at "iv. fourth\n" "iv.") 'carve-list-marker-face))
   ;; Digit and `)' markers keep the single space.
   (should (carve-test--face-includes
            (carve-test--face-at "10. x\n" "10.") 'carve-list-marker-face))
@@ -3058,6 +3061,117 @@ Return the contents of the output and diagnostics buffers as (OUT . DIAGNOSTICS)
     (setq fill-column 20)
     (should-error (fill-paragraph) :type 'text-read-only)
     (should-not (string-match-p "[\1-\10]" (buffer-string)))))
+
+(defun carve-test--faces-in (text)
+  "Return the fontified pieces of TEXT as a list of (PIECE . FACE)."
+  (with-temp-buffer
+    (insert text)
+    (carve-mode)
+    (font-lock-ensure)
+    (let ((pos (point-min)) pieces)
+      (while (< pos (point-max))
+        (let ((next (next-single-property-change pos 'face nil (point-max)))
+              (face (get-text-property pos 'face)))
+          (when face
+            (push (cons (buffer-substring-no-properties pos next) face) pieces))
+          (setq pos next)))
+      (nreverse pieces))))
+
+(defun carve-test--should-paint (cases)
+  "Check that each of CASES, (TEXT PIECE...), is painted as exactly its PIECEs.
+A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
+  (dolist (case cases)
+    (should (equal (cons (car case) (carve-test--faces-in (car case)))
+                   (cons (car case)
+                         (mapcar (lambda (piece)
+                                   (cons (car piece)
+                                         (intern (format "carve-%s-face"
+                                                         (cdr piece)))))
+                                 (cdr case)))))))
+
+(ert-deftest carve-test-task-box-takes-every-state-and-marker ()
+  (carve-test--should-paint
+   '(("- [/] a\n" ("-" . list-marker) ("[/]" . markup))
+     ("-{.c} [x] a\n" ("-" . list-marker) ("{.c}" . attribute) ("[x]" . markup))
+     ("1. [!] a\n" ("1." . list-marker) ("[!]" . markup))
+     ("> - [?] a\n" (">" . blockquote) ("-" . list-marker) ("[?]" . markup))
+     ("- [o] a\n" ("-" . list-marker))
+     ("-  [ ] a\n" ("-" . list-marker)))))
+
+(ert-deftest carve-test-blocks-behind-a-list-marker ()
+  "A list item may start with a block, and that block with another one."
+  (carve-test--should-paint
+   '(("- - a\n" ("-" . list-marker) ("-" . list-marker))
+     ("- 1. a. b\n" ("-" . list-marker) ("1." . list-marker) ("a." . list-marker))
+     ("- = H\n" ("-" . list-marker) ("=" . markup) ("H" . heading))
+     ("- [x] = H\n" ("-" . list-marker) ("[x]" . markup) ("=" . markup)
+      ("H" . heading))
+     ("- > - a\n" ("-" . list-marker) (">" . blockquote) ("-" . list-marker))
+     ("- ***\n" ("-" . list-marker) ("***" . markup))
+     ("- :: T\n  : D\n" ("-" . list-marker) ("::" . markup) (":" . markup))
+     ("- ::x[a]{.c}\n" ("-" . list-marker) ("::x[" . markup) ("a" . link-text)
+      ("]" . markup) ("{.c}" . attribute))
+     ("- ::: note \"T\"\n  x\n  :::\n" ("-" . list-marker) (":::" . admonition)
+      ("note" . admonition) ("\"T\"" . link-text) (":::" . admonition))
+     ("- | a |\n  | ^ |\n  + b |\n" ("-" . list-marker) ("|" . table) ("|" . table)
+      ("|" . table) ("^" . table) ("|" . table) ("+" . table) ("|" . table))
+     ("text\n- = H\n")
+     ("- + a\n" ("-" . list-marker))
+     ("- >a\n" ("-" . list-marker))
+     ("- -\n" ("-" . list-marker))
+     ("- a - b\n" ("-" . list-marker))
+     ("- `- - a`\n" ("-" . list-marker) ("`- - a`" . code)))))
+
+(ert-deftest carve-test-any-attribute-block-behind-an-element ()
+  (carve-test--should-paint
+   '(("*a*{k=v}\n" ("*a*" . bold) ("{k=v}" . attribute))
+     ("*a*{.c}{k=v}\n" ("*a*" . bold) ("{.c}{k=v}" . attribute))
+     ("`a`{k=v}\n" ("`a`" . code) ("{k=v}" . attribute))
+     (":smile:{k=v}\n" (":smile:" . symbol) ("{k=v}" . attribute))
+     ("a[^1]{k=v}\n" ("[^1]" . footnote) ("{k=v}" . attribute))
+     ("[a]{kbd}\n" ("[" . markup) ("a" . link-text) ("]" . markup)
+      ("{kbd}" . attribute))
+     ("![a](u){width=100}\n" ("![" . markup) ("a" . link-text) ("](" . markup)
+      ("u" . url) (")" . markup) ("{width=100}" . attribute))
+     ("*a*{1=2}\n" ("*a*" . bold))
+     ("*a* {k=v}\n" ("*a*" . bold))
+     ("</#a>{k=v}\n" ("</#a>" . url))
+     ("@user{k=v}\n" ("@user" . mention))
+     ("word{k=v} f(u){k=v} \\*{k=v}\n" ("\\*" . markup)))))
+
+(ert-deftest carve-test-reference-definition-parts ()
+  (carve-test--should-paint
+   '(("[r]: u\n" ("[r]:" . footnote) ("u" . url))
+     ("[r]: u \"T\" {.c}\n" ("[r]:" . footnote) ("u" . url) ("\"T\"" . link-text)
+      ("{.c}" . attribute))
+     ("[r]: u 'T'\n" ("[r]:" . footnote) ("u" . url) ("'T'" . link-text)))))
+
+(ert-deftest carve-test-table-cell-attributes ()
+  (carve-test--should-paint
+   '(("|{.c} a |{colspan=2} b |\n" ("|" . table) ("{.c}" . attribute) ("|" . table)
+      ("{colspan=2}" . attribute) ("|" . table))
+     ("|={.c}{.d} a |\n" ("|=" . table) ("{.c}{.d}" . attribute) ("|" . table))
+     ("| a |\n|{.c} ^ |\n" ("|" . table) ("|" . table) ("|" . table)
+      ("{.c}" . attribute) ("^" . table) ("|" . table))
+     ("| {.c} a |\n" ("|" . table) ("|" . table)))))
+
+(ert-deftest carve-test-div-title-and-label ()
+  (carve-test--should-paint
+   '(("::: note \"T\" [L]\nx\n:::\n" (":::" . admonition) ("note" . admonition)
+      ("\"T\"" . link-text) ("[L]" . link-text) (":::" . admonition))
+     ("::: \"T\"\nx\n:::\n" (":::" . admonition) ("\"T\"" . link-text)
+      (":::" . admonition))
+     ("::: [L] \"T\"\nx\n:::\n" (":::" . admonition) ("[L]" . link-text)
+      (":::" . admonition))
+     ("::: note 'T'\nx\n:::\n" (":::" . admonition) ("note" . admonition)
+      (":::" . admonition))
+     ("see ::: note \"T\"\n"))))
+
+(ert-deftest carve-test-autolink-takes-any-scheme ()
+  (carve-test--should-paint
+   '(("<tel:+49123> <ftp://a.b>\n" ("<tel:+49123>" . url) ("<ftp://a.b>" . url))
+     ("<a b:c> <1a:b> \\<ftp://a>\n" ("\\<" . markup))
+     ("`<ftp://a>`\n" ("`<ftp://a>`" . code)))))
 
 (provide 'carve-mode-tests)
 
