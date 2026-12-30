@@ -852,7 +852,7 @@ Below the text of an item an ordered list starts with its first number only."
         (looking-at (rx (or (in "-*.") (seq (or (seq (* "0") "1") (in "aAiI"))
                                             (in ".)")))))
         (save-match-data
-          (if (eq (char-after (progn (back-to-indentation) (point))) ?>)
+          (if (save-excursion (beginning-of-line) (looking-at "[ \t]*>"))
               (carve--active-prefix-p)
             (let* ((tab-width 4) (column (carve--source-column)))
               (carve--ordered-interruption-p
