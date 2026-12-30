@@ -833,13 +833,24 @@ escaped (C2-I-129)."
         (set-match-data data)))
     found))
 
+(defvar-local carve--item-marker-last nil
+  "The last answer of `carve--item-marker-at-point', as (KEY . ANSWER).")
+
 (defun carve--item-marker-at-point ()
   "Return the parts of the list marker at point, or nil when there is none.
+See `carve--read-item-marker'.  A line asks twice in a row for its marker."
+  (let ((key (list (point) (buffer-chars-modified-tick) (point-min))))
+    (unless (equal key (car carve--item-marker-last))
+      (setq carve--item-marker-last (cons key (carve--read-item-marker))))
+    (cdr carve--item-marker-last)))
+
+(defun carve--read-item-marker ()
+  "Read the list marker at point into its parts, nil when there is none.
 They are (MARKER-END ATTRIBUTES-END BOX CONTENT), where BOX is the task box as
 \(BEG . END) or nil and CONTENT the position behind the marker's space or the
 box.  A marker needs content on its line."
   (save-match-data
-    (when (and (looking-at "[-*.0-9a-zA-Z]")
+    (when (and (looking-at "[-*.]\\|[0-9a-zA-Z]+[.)]")
                (looking-at carve--fence-item-re)
                (carve--valid-body-prefix-p t))
       (let* ((beg (point))
@@ -939,6 +950,7 @@ marker, 6 heading text, 7 a div fence, 8 its name and 9 a label."
                 (list number (match-beginning group) (match-end group)))))
     (cond
      ((>= beg limit) nil)
+     ((not (or item (memq (char-after) '(?> ?= ?# ?: ?*)))) nil)
      (item
       (pcase-let ((`(,marker ,attributes ,box ,content) item))
         (carve--item-part-data
@@ -2965,7 +2977,7 @@ Group 1 is the `+\\=' of a continuation row, group 2 runs to the last pipe."
     (while (re-search-forward carve--table-candidate-re limit t)
       (let* ((beg (save-excursion (beginning-of-line) (carve--table-start)))
              (more (and beg (eq (char-after beg) ?+)))
-             (end (save-match-data (carve--table-row-p))))
+             (end (and beg (save-match-data (carve--table-row-p)))))
         (if (not end)
             (forward-line 1)
           (set-match-data (list beg end (and more beg) (and more (1+ beg))
