@@ -843,6 +843,21 @@ box.  A marker needs content on its line."
   "The item lines looked at so far, as (TICK . TABLE).
 TABLE maps a line start to the list (MARKER) or, for a text line, to (nil).")
 
+(defun carve--item-interrupts-p (marker)
+  "Non-nil when the list MARKER on this line may follow the line above.
+Below the text of an item an ordered list starts with its first number only."
+  (save-excursion
+    (goto-char marker)
+    (or (bolp)
+        (looking-at (rx (or (in "-*.") (seq (or (seq (* "0") "1") (in "aAiI"))
+                                            (in ".)")))))
+        (save-match-data
+          (if (eq (char-after (progn (back-to-indentation) (point))) ?>)
+              (carve--active-prefix-p)
+            (let* ((tab-width 4) (column (carve--source-column)))
+              (carve--ordered-interruption-p
+               (save-excursion (carve--prior-host-state nil)) column)))))))
+
 (defun carve--item-line-p ()
   "Return the position of the marker that opens an item on this line, or nil.
 A list marker does not interrupt a paragraph: below a text line it is text."
@@ -860,6 +875,7 @@ A list marker does not interrupt a paragraph: below a text line it is text."
                                        (carve--item-marker-at-point))
                                      (not (looking-at carve--thematic-break-re))
                                      (not (carve--in-paragraph-p))
+                                     (carve--item-interrupts-p marker)
                                      marker))
                           (cdr carve--item-line-cache))))))))
 
@@ -2932,12 +2948,22 @@ Group 1 is the `+\\=' of a continuation row, group 2 runs to the last pipe."
 (defvar-local carve--table-above-cache nil
   "The last answer of `carve--table-row-above-p', as (KEY . ANSWER).")
 
+(defun carve--row-column ()
+  "Return the column behind the quote markers and blanks of this line."
+  (save-excursion
+    (carve--fill-content)
+    (carve--source-column)))
+
 (defun carve--table-row-above-p ()
-  "Non-nil when the table row at point has a row above it, comments aside."
+  "Non-nil when the table row at point has a row above it, comments aside.
+A row behind a list marker is the first of its table, and only a line that is
+indented past the marker goes on with it."
   (save-excursion
     (beginning-of-line)
     (let ((key (list (buffer-chars-modified-tick) (point-min) (point)))
           (depth (carve--quote-depth))
+          (item (carve--item-line-p))
+          (column (carve--row-column))
           moved)
       (unless (equal key (car carve--table-above-cache))
         (while (and (setq moved (zerop (forward-line -1)))
@@ -2945,7 +2971,10 @@ Group 1 is the `+\\=' of a continuation row, group 2 runs to the last pipe."
                      "[ \t]*\\(?:> [ \t]*\\)*%%\\(?:[^%]\\|$\\)")))
         (setq carve--table-above-cache
               (cons key (and moved
+                             (not item)
                              (= depth (carve--quote-depth))
+                             (or (not (carve--item-line-p))
+                                 (> column (carve--row-column)))
                              (carve--table-row-p)))))
       (cdr carve--table-above-cache))))
 
@@ -3366,7 +3395,9 @@ A cross-reference, a raw inline, an include and an escape take none."
         (when (and (> beg (point-min))
                    (or (memq (char-before beg) '(?\] ?\) ?* ?/ ?` ?\} ?>))
                        (carve--symbol-ends-at-p beg))
-                   (get-text-property (1- beg) 'face)
+                   ;; The label of a div opener is no element.
+                   (not (memq (get-text-property (1- beg) 'face)
+                              '(nil carve-link-text-face)))
                    (not (get-text-property beg 'face))
                    (save-excursion
                      (goto-char beg)
@@ -4294,9 +4325,12 @@ Without one the line is paragraph text, inside a quote or out of it."
     ;; Thematic break.  Leading whitespace is allowed: a break can open inside
     ;; a container, where the content column is not zero, and Carve has no
     ;; indented code block to disambiguate against.
-    (,(rx line-start (zero-or-more (in " \t"))
-          (zero-or-more ">" " " (zero-or-more (in " \t")))
-          (group (>= 3 ?*)) (zero-or-more (in " \t")) line-end)
+    ((lambda (limit)
+       (carve--search-div
+        ,(rx line-start (zero-or-more (in " \t"))
+             (zero-or-more ">" " " (zero-or-more (in " \t")))
+             (group (>= 3 ?*)) (zero-or-more (in " \t")) line-end)
+        limit))
      (1 'carve-markup-face))
 
     ;; Any other attribute block, `{key=val}' or `{key}'.  It comes this late

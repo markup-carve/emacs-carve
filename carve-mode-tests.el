@@ -3158,12 +3158,27 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
       ("note" . admonition) ("\"T\"" . link-text) (":::" . admonition))
      ("- | a |\n  | ^ |\n  + b |\n" ("-" . list-marker) ("|" . table) ("|" . table)
       ("|" . table) ("^" . table) ("|" . table) ("+" . table) ("|" . table))
+     ("- | a |\n- | ^ |\n" ("-" . list-marker) ("|" . table) ("|" . table)
+      ("-" . list-marker) ("|" . table) ("|" . table))
+     ("- | a |\n| ^ |\n" ("-" . list-marker) ("|" . table) ("|" . table)
+      ("|" . table) ("|" . table))
+     ("- `a\n  b. | c |\n  *d*`\n" ("-" . list-marker)
+      ("`a\n  b. | c |\n  *d*`" . code))
+     ("- a\n  2. b\n" ("-" . list-marker))
+     ("> - a\n>   2. b\n" (">" . blockquote) ("-" . list-marker) (">" . blockquote))
+     ("- a\n  1. b\n  2. c\n" ("-" . list-marker) ("1." . list-marker)
+      ("2." . list-marker))
      ("text\n- = H\n")
      ("- + a\n" ("-" . list-marker))
      ("- >a\n" ("-" . list-marker))
      ("- -\n" ("-" . list-marker))
      ("- a - b\n" ("-" . list-marker))
      ("- `- - a`\n" ("-" . list-marker) ("`- - a`" . code)))))
+
+(ert-deftest carve-test-break-in-a-quote ()
+  (carve-test--should-paint
+   '(("> a\n> ***\n" (">" . blockquote) (">" . blockquote) ("***" . markup))
+     ("text\n> ***\n"))))
 
 (ert-deftest carve-test-any-attribute-block-behind-an-element ()
   (carve-test--should-paint
@@ -3207,6 +3222,8 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
      ("::: [L] \"T\"\nx\n:::\n" (":::" . admonition) ("[L]" . link-text)
       (":::" . admonition))
      ("::: note 'T'\nx\n:::\n" (":::" . admonition) ("note" . admonition)
+      (":::" . admonition))
+     ("::: [L]{k=v} x\na\n:::\n" (":::" . admonition) ("[L]" . link-text)
       (":::" . admonition))
      ("see ::: note \"T\"\n"))))
 
