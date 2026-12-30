@@ -647,6 +647,11 @@ or `indented'."
 OUTSIDE is as `carve--paragraph-state' takes it."
   (eq (carve--paragraph-state outside) 'para))
 
+(defvar-local carve--paragraph-last nil
+  "The last states `carve--paragraph-state' found, as (TICK . TABLE).
+TABLE maps a reading of the lines to (POS . SAVED), where the next line of a
+fontified region goes on.")
+
 (defun carve--paragraph-state (&optional outside)
   "Return `para', `list' or `term' when the line at point continues text.
 `list' is the text of a list item, `term' that of a term or description,
@@ -677,8 +682,13 @@ whether it is a lazy line of the text above."
                        (not (looking-at carve--blank-line-re)))))
            (key (list 'text prefix (and outside t)))
            (steps 0)
-           state label saved resumed)
-      (while (and (not (setq saved (carve--cached-replay (point) key)))
+           (tick (buffer-chars-modified-tick))
+           last state label saved resumed)
+      (unless (eql tick (car carve--paragraph-last))
+        (setq carve--paragraph-last (cons tick (make-hash-table :test 'equal))))
+      (setq last (gethash key (cdr carve--paragraph-last)))
+      (while (and (not (setq saved (or (and (eql (point) (car last)) (cdr last))
+                                       (carve--cached-replay (point) key))))
                   (not (carve--outdented-from-verbatim-p))
                   (zerop (forward-line -1))
                   (save-excursion (funcall inside))
@@ -712,6 +722,9 @@ whether it is a lazy line of the text above."
                   ;; Only comment lines may stand between the two.
                   resumed (and (eq (carve--line-kind) 'comment) resumed))))
         (forward-line 1))
+      (when (= (point) here)
+        (puthash key (cons here (list state label resumed))
+                 (cdr carve--paragraph-last)))
       (funcall inside)
       (if (carve--heading-goes-on-p label) 'para state))))
 
@@ -757,16 +770,29 @@ That is a line indented past the marker (C2-B-154), or a comment."
                 ;; marker below it opens another item.
                 (not (and (eq kind 'marker) (> label 0))))))))
 
+(defun carve--literal-name-p (beg end)
+  "Non-nil when the mention or tag from BEG to END is part of a literal token.
+That is a word going on with another letter, `</#a|b>' or `{#a}'."
+  (save-excursion
+    (save-match-data
+      (goto-char end)
+      (or (looking-at "[[:alnum:]]")
+          (progn (goto-char (1- beg)) nil)
+          (pcase (char-after)
+            (?/ (and (eq (char-before) ?<) (looking-at "/#[^> \t\n]\\{1,200\\}>")))
+            (?{ (looking-at carve--marker-attribute-re)))))))
+
 (defun carve--fontify-name (sigil limit)
   "Search for a mention or tag with SIGIL between point and LIMIT."
   (let ((re (rx-to-string
-             `(seq (or bol space (in "(["))
+             `(seq (or bol (not (in alnum ?\\)))
                    (group ,sigil (one-or-more (in "a-zA-Z0-9_-"))
                           (zero-or-more "." (one-or-more (in "a-zA-Z0-9_-")))))
              t))
         found)
     (while (and (not found) (re-search-forward re limit t))
-      (when (string-match-p "[a-zA-Z]" (match-string 1))
+      (when (and (string-match-p "[a-zA-Z]" (match-string 1))
+                 (not (carve--literal-name-p (match-beginning 1) (match-end 1))))
         (setq found t))
       ;; Resume after the sigil: a later name on the line may still qualify.
       (unless found (goto-char (1+ (match-beginning 1)))))
@@ -853,7 +879,7 @@ Below the text of an item an ordered list starts with its first number only."
                                             (in ".)")))))
         (save-match-data
           (if (save-excursion (beginning-of-line) (looking-at "[ \t]*>"))
-              (carve--active-prefix-p)
+              (carve--active-prefix-p t)
             (let* ((tab-width 4) (column (carve--source-column)))
               (carve--ordered-interruption-p
                (save-excursion (carve--prior-host-state nil)) column)))))))
@@ -946,7 +972,9 @@ marker, 6 heading text, 7 a div fence, 8 its name and 9 a label."
 
 (defun carve--item-table-start ()
   "Return the first pipe when this line has a table row behind a list marker."
-  (let ((pos (carve--item-line-p)))
+  ;; Most item lines hold no pipe, and that is quick to see.
+  (let ((pos (and (save-excursion (search-forward "|" (line-end-position) t))
+                  (carve--item-line-p))))
     (when pos
       (save-excursion
         (goto-char pos)
@@ -2946,42 +2974,82 @@ Group 1 is the `+\\=' of a continuation row, group 2 runs to the last pipe."
     nil))
 
 (defvar-local carve--table-above-cache nil
-  "The last answer of `carve--table-row-above-p', as (KEY . ANSWER).")
+  "The last answer of `carve--table-row-above', as (KEY . ANSWER).")
 
 (defun carve--row-column ()
-  "Return the column behind the quote markers and blanks of this line."
-  (save-excursion
-    (carve--fill-content)
-    (carve--source-column)))
+  "Return the column of the text of this line, counted from its quote."
+  (let ((tab-width 4))
+    (- (save-excursion (carve--fill-content) (current-column))
+       (carve--quote-content-column (carve--quote-depth)))))
 
-(defun carve--table-row-above-p ()
-  "Non-nil when the table row at point has a row above it, comments aside.
+(defun carve--table-row-above ()
+  "Return the start of the row above the table row at point, comments aside.
 A row behind a list marker is the first of its table, and only a line that is
 indented past the marker goes on with it."
   (save-excursion
     (beginning-of-line)
     (let ((key (list (buffer-chars-modified-tick) (point-min) (point)))
           (depth (carve--quote-depth))
-          (item (carve--item-line-p))
-          (column (carve--row-column))
           moved)
       (unless (equal key (car carve--table-above-cache))
-        (while (and (setq moved (zerop (forward-line -1)))
-                    (looking-at
-                     "[ \t]*\\(?:> [ \t]*\\)*%%\\(?:[^%]\\|$\\)")))
-        (setq carve--table-above-cache
-              (cons key (and moved
-                             (not item)
-                             (= depth (carve--quote-depth))
-                             (or (not (carve--item-line-p))
-                                 (> column (carve--row-column)))
-                             (carve--table-row-p)))))
+        (let ((item (carve--item-line-p)) (column (carve--row-column)))
+          (while (and (setq moved (zerop (forward-line -1)))
+                      (looking-at
+                       "[ \t]*\\(?:> [ \t]*\\)*%%\\(?:[^%]\\|$\\)")))
+          (setq carve--table-above-cache
+                (cons key (and moved
+                               (not item)
+                               (= depth (carve--quote-depth))
+                               (or (not (carve--item-line-p))
+                                   (> column (carve--row-column)))
+                               (carve--table-row-p)
+                               (point))))))
       (cdr carve--table-above-cache))))
+
+(defun carve--table-header-cells-p (start)
+  "Non-nil when the cells of the row at START are headers or merge with one."
+  (save-excursion
+    (goto-char start)
+    (let ((eol (line-end-position)) (more t) header)
+      (while (and more (carve--table-next-pipe eol)
+                  (not (looking-at carve--table-row-tail-re)))
+        (cond ((looking-at "=[ \t|<>?{~]") (setq header t))
+              ((not (and (looking-at carve--table-cell-re)
+                         (or header (eq (char-after (match-beginning 1)) ?^))))
+               (setq more nil))))
+      (and more header))))
+
+(defvar-local carve--table-head-cache nil
+  "The rows known to be in a table head or not, as (KEY . TABLE).")
+
+(defun carve--table-head-p ()
+  "Non-nil when the table row at point belongs to the head of its table.
+The head is the header rows at the top, unless `header-rows' counts them."
+  (save-excursion
+    (beginning-of-line)
+    (let ((key (cons (buffer-chars-modified-tick) (point-min)))
+          (pos (point)) above start (answer 'open))
+      (unless (equal key (car carve--table-head-cache))
+        (setq carve--table-head-cache (cons key (make-hash-table))))
+      (while (eq answer 'open)
+        (setq answer (gethash (point) (cdr carve--table-head-cache) 'open))
+        (when (eq answer 'open)
+          (setq start (carve--table-start) above (carve--table-row-above))
+          (cond
+           ((not (or (eq (char-after start) ?+)
+                     (carve--table-header-cells-p start)))
+            (setq answer nil))
+           (above (goto-char above))
+           (t (setq answer
+                    (not (and (zerop (forward-line -1))
+                              (looking-at "[^\n]*{[^\n]*header-rows="))))))))
+      (puthash pos answer (cdr carve--table-head-cache)))))
 
 (defun carve--table-span-p (pipe marker)
   "Non-nil when MARKER, alone in the cell after PIPE, has a cell to merge with.
 A `<\\=' merges with the cell on its left, unless that one has merged with the
-cell above it, and a `^\\=' merges with the one above."
+cell above it, and a `^\\=' merges with the one above in the same part of the
+table."
   (save-excursion
     (let ((raised (looking-back (concat "|=?" carve--table-cell-blocks-re
                                         "\\^[ \t]*|=?")
@@ -2992,8 +3060,12 @@ cell above it, and a `^\\=' merges with the one above."
              (eq (char-after start) ?|)
              (if (eq marker ?<)
                  (and (< start pipe)
-                      (not (and raised (carve--table-row-above-p))))
-               (carve--table-row-above-p)))))))
+                      (not (and raised (carve--table-row-above))))
+               (let ((above (carve--table-row-above)))
+                 (and above
+                      (or (not (save-excursion (goto-char above)
+                                               (carve--table-head-p)))
+                          (carve--table-head-p))))))))))
 
 (defun carve--table-more-cells-p ()
   "Non-nil when the table row at point is a continuation row."
@@ -3906,10 +3978,11 @@ Without one the line is paragraph text, inside a quote or out of it."
     ;; nearest thing in this file to the words "reference link" - so the
     ;; construct ledger cited it as the evidence that this mode highlights a
     ;; reference LINK, one construct over (markup-carve/emacs-carve#19).
+    ;; An indented one is text.
     ((lambda (limit)
        (carve--fontify-block-opener
         ,(rx-to-string
-          `(seq line-start (zero-or-more (in " \t"))
+          `(seq line-start
                 (group "[" (not (in "^]\n")) (zero-or-more (not (in "]\n"))) "]" ":")
                 (opt (one-or-more " ") (group (one-or-more (not (in " \t\n"))))
                      (opt " " (group (or ,(carve--quoted-rx "\"") ,(carve--quoted-rx "'"))))
@@ -3993,7 +4066,7 @@ Without one the line is paragraph text, inside a quote or out of it."
      (6 'carve-markup-face))
 
     ;; Cross-reference: </#id>
-    (,(rx (group "</#" (one-or-more (not (in ">\n"))) ">"))
+    (,(rx (group "</#" (one-or-more (not (in ">| \t\n"))) ">"))
      (1 'carve-url-face))
 
     ;; Inline link.
@@ -4096,17 +4169,17 @@ Without one the line is paragraph text, inside a quote or out of it."
      ;; keyword above is the same shape and the two have to stay readable
      ;; against each other.
      (,(rx (group "@" (in "A-Za-z_") (zero-or-more (in "A-Za-z0-9_-")))
-           (group ":")
+           (opt (group ":")
            (group (or (seq ?\" (zero-or-more (or (seq ?\\ not-newline)
                                                  (not (in ?\" ?\\ ?\n)))) ?\")
                       (seq ?' (zero-or-more (or (seq ?\\ not-newline)
                                                 (not (in ?' ?\\ ?\n)))) ?')
-                      (one-or-more (not (in " \t}" ?\n))))))
+                      (one-or-more (not (in " \t}" ?\n)))))))
       (progn (goto-char (match-beginning 4)) (match-end 4))
       nil
       (1 'carve-include-option-face)
-      (2 'carve-markup-face)
-      (3 'carve-include-value-face)))
+      (2 'carve-markup-face nil t)
+      (3 'carve-include-value-face nil t)))
 
     ;; A snippet use `{{ $name }}' (C2-I-128, C2-B-237).  After the include
     ;; keyword, which skips this shape, so a use spelled inside a quoted path
@@ -4636,12 +4709,14 @@ ASK takes the replay state of a quote level and the indentation behind it."
   "Check whether an ordered marker at PAD can interrupt a paragraph in STATE."
   (or (not (and (or (memq (carve--replay-paragraph state) '(item definition footnote quote))
                     (and (carve--replay-bodies state)
-                         (eq (carve--replay-paragraph state) 'label))) (>= pad (or (carve--body-column-at state) 0))))
+                         (eq (carve--replay-paragraph state) 'label)
+                         (> pad (carve--replay-label state)))) (>= pad (or (carve--body-column-at state) 0))))
       (not (looking-at (rx (+ (in "a-zA-Z0-9")) (in ".)"))))
       (looking-at (rx (or (seq (* "0") "1") (in "aAiI")) (in ".)")))))
 
-(defun carve--item-prefix-active-p ()
-  "Reject lazy item markers and initials before a candidate fence."
+(defun carve--item-prefix-active-p (&optional first)
+  "Reject lazy item markers and initials before a candidate fence.
+With FIRST non-nil only the first item marker of the line counts."
   (save-excursion
     (beginning-of-line)
     (catch 'invalid
@@ -4667,6 +4742,7 @@ ASK takes the replay state of a quote level and the indentation behind it."
                                        (carve--prior-host-state host)
                                        (- (carve--source-column) base))))))
                 (throw 'invalid nil))
+              (when first (throw 'invalid t))
               (setq item t))
             (goto-char end)))
         (when (and (looking-at "```") (carve--owning-line-block (point)))
@@ -4709,14 +4785,20 @@ ASK takes the replay state of a quote level and the indentation behind it."
      ((save-excursion
         (and carve--host-lines (zerop (forward-line -1))
              (carve--opaque-start (point)))))
+     ((and (null paragraph) (carve--replay-bodies state)
+           (save-excursion
+             (and (zerop (forward-line -1))
+                  (not (looking-at "[ \t]*>"))
+                  (carve--item-line-p)))))
      (t (and (or (not (carve--paragraph-state t))
                  (carve--continued-quote-p)
                  (carve--item-quote-continuation-p))
              (not (carve--nested-quote-lazy-p)))))))
 
-(defun carve--active-prefix-p ()
-  "Return non-nil if the quote markers here belong to containers."
-  (and (carve--item-prefix-active-p)
+(defun carve--active-prefix-p (&optional first)
+  "Return non-nil if the quote markers here belong to containers.
+FIRST is as `carve--item-prefix-active-p' takes it."
+  (and (carve--item-prefix-active-p first)
        (let ((depth (carve--quote-depth)))
          (or (zerop depth) (carve--quote-active-p depth)))))
 

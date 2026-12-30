@@ -2145,10 +2145,8 @@ came back bold - the buffer claimed something the document does not say."
   (should-not (carve-test--face-at "*[HTTP API]: an interface\n" "*[HTTP API]")))
 
 (ert-deftest carve-test-definitions-at-a-content-column ()
-  "A reference and a footnote definition open inside a container too."
-  (should (carve-test--face-includes
-           (carve-test--face-at "- item\n\n  [ref]: https://e.com\n" "[ref]:")
-           'carve-footnote-face))
+  "A footnote definition opens inside an item, an indented reference is text."
+  (should-not (carve-test--face-at "- item\n\n  [ref]: https://e.com\n" "[ref]:"))
   (should (carve-test--face-includes
            (carve-test--face-at "- item\n\n  [^a]: note\n" "[^a]:")
            'carve-footnote-face)))
@@ -3232,6 +3230,78 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
    '(("<tel:+49123> <ftp://a.b>\n" ("<tel:+49123>" . url) ("<ftp://a.b>" . url))
      ("<a b:c> <1a:b> \\<ftp://a>\n" ("\\<" . markup))
      ("`<ftp://a>`\n" ("`<ftp://a>`" . code)))))
+
+(ert-deftest carve-test-list-below-a-finished-line ()
+  "An ordered list starts with any number where no text is open."
+  (carve-test--should-paint
+   '(("> 1. a\n> 2. B. Smith\n" (">" . blockquote) ("1." . list-marker)
+      (">" . blockquote) ("2." . list-marker))
+     ("> 1. a\n>    2. b\n" (">" . blockquote) ("1." . list-marker)
+      (">" . blockquote))
+     ("- = H\n  2. x\n" ("-" . list-marker) ("=" . markup) ("H" . heading)
+      ("2." . list-marker))
+     ("- = H\n   2. x\n" ("-" . list-marker) ("=" . markup) ("H" . heading))
+     ("> - = H\n>   2. x\n" (">" . blockquote) ("-" . list-marker)
+      ("=" . markup) ("H" . heading) (">" . blockquote) ("2." . list-marker)))))
+
+(ert-deftest carve-test-table-in-an-indented-quote ()
+  "Rows belong together by their column inside the quote."
+  (carve-test--should-paint
+   '(("  > - | a |\n>   | ^ |\n" (">" . blockquote) ("-" . list-marker)
+      ("|" . table) ("|" . table) (">" . blockquote) ("|" . table)
+      ("^" . table) ("|" . table))
+     ("  > - | a |\n> | ^ |\n" (">" . blockquote) ("-" . list-marker)
+      ("|" . table) ("|" . table) (">" . blockquote) ("|" . table)
+      ("|" . table)))))
+
+(ert-deftest carve-test-quoted-break-below-a-finished-block ()
+  (carve-test--should-paint
+   '(("- | a |\n  > ***\n" ("-" . list-marker) ("|" . table) ("|" . table)
+      ("***" . markup))
+     ("- ***\n  > ***\n" ("-" . list-marker) ("***" . markup) ("***" . markup))
+     ("- a\n  > ***\n" ("-" . list-marker)))))
+
+(ert-deftest carve-test-row-span-stays-in-the-table-head ()
+  "A `^' in the first body row has no cell above it in its part of the table."
+  (dolist (case '(("|= a |\n| ^ |\n" . 0)
+                  ("|= a | < |\n| ^ | b |\n" . 0)
+                  ("|= a |\n+ b |\n| ^ |\n" . 0)
+                  ("> |= a |\n> | ^ |\n" . 0)
+                  ("|= a |= b |\n| ^ | d |\n| ^ | e |\n" . 1)
+                  ("|= a |= b |\n| ^ |= c |\n| ^ | d |\n" . 1)
+                  ("|= a |= b |\n|= ^ |= c |\n" . 1)
+                  ("|= a | b |\n| ^ | c |\n" . 1)
+                  ("| a |\n|= b |\n| ^ |\n" . 1)
+                  ("{header-rows=0}\n|= a |\n| ^ |\n" . 1)))
+    (should (equal (cons (car case)
+                         (seq-count (lambda (piece) (equal (car piece) "^"))
+                                    (carve-test--faces-in (car case))))
+                   case))))
+
+(ert-deftest carve-test-names-behind-any-sign ()
+  "Only a letter, a digit or a backslash in front makes a name text."
+  (carve-test--should-paint
+   '(("\"@user\" -#tag _@user\n" ("@user" . mention) ("#tag" . tag)
+      ("@user" . mention))
+     ("a@user 1#tag é@user\n")
+     ("\\@user\n" ("\\@" . markup))
+     ("#café @café {#café} {#a}\n")
+     ("</#a|text> </#a>\n" ("</#a>" . url))
+     ("</#a b>\n" ("#a" . tag)))))
+
+(ert-deftest carve-test-include-option-without-a-value ()
+  (carve-test--should-paint
+   '(("{{ a.crv @code }}\n" ("{{" . markup) ("a.crv" . include)
+      ("@code" . include-option) ("}}" . markup)))))
+
+(ert-deftest carve-test-long-list-reads-each-line-once ()
+  "Coloring a list does not read the lines above again for every item."
+  (let ((calls 0))
+    (cl-letf* ((kind (symbol-function 'carve--line-kind))
+               ((symbol-function 'carve--line-kind)
+                (lambda () (setq calls (1+ calls)) (funcall kind))))
+      (carve-test--faces-in (apply #'concat (make-list 90 "- a\n"))))
+    (should (< calls 900))))
 
 (provide 'carve-mode-tests)
 
