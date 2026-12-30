@@ -52,7 +52,7 @@ changed from 0.1.
   span is cell text, `|=` is a header mark only before a blank, a pipe or an
   alignment (`|=SUM(A1)|` is data), and `^` or `<` is a span marker only alone
   in a cell that has a row above it or a cell to its left (columns are not
-  counted).
+  counted). A `^` in the first body row is text to the engine, but it has the face too.
 - Footnotes: references `[^id]`, inline footnotes `^[text]`, and definitions
   `[^id]: ...`.
 - Snippets: definitions `{$name}: value` at column 0 and uses `{{ $name }}`,
