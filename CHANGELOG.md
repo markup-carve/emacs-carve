@@ -8,6 +8,20 @@ Releases before 0.1.5 are described on the
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-30
+
+- `carve-lsp-settings` still apply after Eglot connects. Eglot sent an empty workspace configuration that cleared them; they are now part of its default for Carve buffers, and a `carve` section you set yourself wins (#115).
+- Preview and import use the `carve-command` of the current buffer, and the preview resolves includes next to the file. What the CLI reports goes to `*Carve Diagnostics*` instead of the HTML (#116).
+- A failed preview signals a `user-error`, so a keyboard macro or a calling command stops (#119).
+- `M-q` keeps hard breaks, comment lines, table rows, line blocks, headings and the blanks inside code and links (#117). `fill-region`, `M-q` on a selection and Auto Fill follow the same rules (#123).
+- Imenu, Outline and the highlighting agree on what a heading is, also in paragraphs of more than 200 lines, and promoting or demoting a heading in Outline changes its marker (#118).
+- An unmatched backtick is text, so the markup and comments after it are highlighted. Table rows with escaped pipes, pipes in code, attributes or trailing comments are read as rows, and long tables with inline code no longer slow the highlighting down (#120).
+- Quote markers, task boxes with any state, letter and roman list markers, attribute blocks behind an element, the URL and title of a reference definition, div titles, autolinks with any scheme and blocks directly behind a list marker are highlighted. An ordered marker below item text and an indented link definition are text. Lists of thousands of items are colored about ten times faster (#124).
+- A `^` or `<` in a table is colored only when it merges with a cell, and the text of a line block opens no block. A definition is colored only outside every container, and nothing in an attribute block without an element is colored. Blocks behind a description or footnote marker are highlighted, and so are mentions and tags behind any sign (#126).
+- The guide shows how to turn on **Export as PDF**, which carve-lsp offers only with the `pdfExportCommand` setting (#126).
+
+**Full Changelog**: https://github.com/markup-carve/emacs-carve/compare/0.2.2...0.2.3
+
 ## [0.2.2] - 2026-12-19
 
 - Font lock colors the attribute blocks that end a code fence or div opener, as in ` ```js {.x} ` and `::: note {#n}` (Carve 0.2.3). A brace followed by other words, a brace on a raw fence and one on a sigil div stay uncolored (#103).
