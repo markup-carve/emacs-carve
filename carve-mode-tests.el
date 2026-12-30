@@ -3156,10 +3156,6 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
       ("note" . admonition) ("\"T\"" . link-text) (":::" . admonition))
      ("- | a |\n  | ^ |\n  + b |\n" ("-" . list-marker) ("|" . table) ("|" . table)
       ("|" . table) ("^" . table) ("|" . table) ("+" . table) ("|" . table))
-     ("- | a |\n- | ^ |\n" ("-" . list-marker) ("|" . table) ("|" . table)
-      ("-" . list-marker) ("|" . table) ("|" . table))
-     ("- | a |\n| ^ |\n" ("-" . list-marker) ("|" . table) ("|" . table)
-      ("|" . table) ("|" . table))
      ("- `a\n  b. | c |\n  *d*`\n" ("-" . list-marker)
       ("`a\n  b. | c |\n  *d*`" . code))
      ("- a\n  2. b\n" ("-" . list-marker))
@@ -3245,14 +3241,10 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
       ("=" . markup) ("H" . heading) (">" . blockquote) ("2." . list-marker)))))
 
 (ert-deftest carve-test-table-in-an-indented-quote ()
-  "Rows belong together by their column inside the quote."
   (carve-test--should-paint
    '(("  > - | a |\n>   | ^ |\n" (">" . blockquote) ("-" . list-marker)
       ("|" . table) ("|" . table) (">" . blockquote) ("|" . table)
-      ("^" . table) ("|" . table))
-     ("  > - | a |\n> | ^ |\n" (">" . blockquote) ("-" . list-marker)
-      ("|" . table) ("|" . table) (">" . blockquote) ("|" . table)
-      ("|" . table)))))
+      ("^" . table) ("|" . table)))))
 
 (ert-deftest carve-test-quoted-break-below-a-finished-block ()
   (carve-test--should-paint
@@ -3261,63 +3253,37 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
      ("- ***\n  > ***\n" ("-" . list-marker) ("***" . markup) ("***" . markup))
      ("- a\n  > ***\n" ("-" . list-marker)))))
 
-(ert-deftest carve-test-row-span-stays-in-the-table-head ()
-  "A `^' in the first body row has no cell above it in its part of the table."
-  (dolist (case '(("|= a |\n| ^ |\n" . 0)
-                  ("|= a | < |\n| ^ | b |\n" . 0)
-                  ("|= a |\n+ b |\n| ^ |\n" . 0)
-                  ("> |= a |\n> | ^ |\n" . 0)
-                  ("|= a |= b |\n| ^ | d |\n| ^ | e |\n" . 1)
-                  ("|= a |= b |\n| ^ |= c |\n| ^ | d |\n" . 1)
-                  ("|= a |= b |\n|= ^ |= c |\n" . 1)
-                  ("|= a | b |\n| ^ | c |\n" . 1)
-                  ("| a |\n|= b |\n| ^ |\n" . 1)
-                  ("|= a | ^ |\n| ^ | b |\n" . 1)
-                  ("{header-rows=0}\n|= a |\n| ^ |\n" . 1)
-                  ("{header-rows=0}\n%% b\n{.c}\n|= a |\n| ^ |\n" . 1)
-                  ("{.x}{header-rows=0}\n|= a |\n| ^ |\n" . 1)
-                  ("1. {header-rows=0}\n   |= a |\n   | ^ |\n" . 1)
-                  ("text\n{header-rows=0}\n\n|= a |\n| ^ |\n" . 0)))
-    (should (equal (cons (car case)
-                         (seq-count (lambda (piece) (equal (car piece) "^"))
-                                    (carve-test--faces-in (car case))))
-                   case))))
+;; A `^' in the first body row is text, but only the whole table tells.
+(ert-deftest carve-test-lone-span-mark-has-a-face ()
+  (dolist (row '("| ^ |" "|= ^ |" "|{.c} ^ |" "| b | < |"))
+    (dolist (above '("| a |" "|= a |" "{header-rows=1}\n|= a |" "- | a |"))
+      (let ((text (concat above "\n" (if (eq (aref above 0) ?-) "  " "") row "\n")))
+        (should (equal (cons text (seq-count (lambda (piece)
+                                               (member (car piece) '("^" "<")))
+                                             (carve-test--faces-in text)))
+                       (cons text 1)))))))
 
 (ert-deftest carve-test-names-behind-any-sign ()
-  "Only a letter, a digit or a backslash in front makes a name text."
+  "A letter, a digit, a backslash or the start of a value makes a name text."
   (carve-test--should-paint
-   `(("\"@user\" -#tag _@user\n" ("@user" . mention) ("#tag" . tag)
+   `(("\"@user\" '#tag' _@user\n" ("@user" . mention) ("#tag" . tag)
       ("@user" . mention))
      ("a@user 1#tag é@user\n")
      ("\\@user\n" ("\\@" . markup))
      ("#café @café {#café} {#a}\n")
-     ("</#a|text> </#a>\n" ("</#a>" . url))
-     ("</#a|@user>\n")
-     (,(concat "</#a|" (make-string 300 ?b) "|@user>\n"))
-     ("a {title=\"@user\"} {#id data=#tag}\n")
-     ("</#a<b|@user>\n")
-     ("\\{title=\"@user\"} \\\\{title=\"@user\"}\n" ("\\{" . markup)
-      ("@user" . mention) ("\\\\" . markup))
+     ("</#a|text> </#a>\n" ("</#a|text>" . url) ("</#a>" . url))
+     ("</#a|@user>\n" ("</#a|@user>" . url))
+     ("a {title=\"@user\"} {title='@user'} {#id data=#tag}\n")
      ("| {title=\"a | @user\"} |\n" ("|" . table) ("|" . table)
       ("@user" . mention) ("|" . table))
-     ("-#tag.é !@user.b.é\n")
-     ("{#a}#b -#tag.\n" ("#b" . tag) ("#tag" . tag))
-     ("</#a b>\n" ("#a" . tag)))))
+     (">#tag.é *@user.b.é\n")
+     ("a {title=\"b|@user\"} {title=\"b,@user\"}\n")
+     ("{#a}#b (#tag.\n" ("#b" . tag) ("#tag" . tag)))))
 
 (ert-deftest carve-test-include-option-without-a-value ()
   (carve-test--should-paint
    '(("{{ a.crv @code }}\n" ("{{" . markup) ("a.crv" . include)
       ("@code" . include-option) ("}}" . markup)))))
-
-(ert-deftest carve-test-names-build-no-regexp ()
-  "The matcher runs once per name, so its regexps are built at load time."
-  (cl-letf (((symbol-function 'rx-to-string)
-             (lambda (&rest _) (error "Built a regexp"))))
-    (with-temp-buffer
-      (insert "@user #tag\n")
-      (goto-char (point-min))
-      (should (carve--fontify-name carve--mention-re (point-max)))
-      (should (carve--fontify-name carve--tag-re (point-max))))))
 
 (ert-deftest carve-test-long-list-reads-each-line-once ()
   "Coloring a list does not read the lines above again for every item."
