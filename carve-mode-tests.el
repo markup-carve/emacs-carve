@@ -2152,10 +2152,9 @@ came back bold - the buffer claimed something the document does not say."
           (should-not (carve-test--face-at text (substring definition 0 4))))))
     (should (carve-test--face-at (concat definition "\n")
                                  (substring definition 0 4))))
-  ;; With a real definition the label is a reference.
   (should (equal (carve-test--text-with-face "[^a]: x\n\n- b\n\n  [^a]: c\n"
                                              'carve-footnote-face)
-                 "[^a]:[^a]")))
+                 "[^a]:")))
 
 (ert-deftest carve-test-reference-image-is-an-image ()
   "`![alt][ref]' is a reference IMAGE, `!' included.
@@ -3273,6 +3272,22 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
                   ("{header-rows=2}\n| a |\n| ^ |\n| ^ |\n" . 1)
                   ("{footer-rows=1}\n| a |\n| ^ |\n" . 0)
                   ("{body-rows=\"1,1\"}\n| a |\n| ^ |\n" . 0)
+                  ;; Bodies that do not add up are none, and a head comes first.
+                  ("{body-rows=\"1,1\"}\n| a |\n| ^ |\n| ^ |\n" . 2)
+                  ("{body-rows=\"1, 2\"}\n| a |\n| ^ |\n| ^ |\n" . 1)
+                  ("{header-rows=2 footer-rows=1}\n| a |\n| ^ |\n" . 1)
+                  ("{header-rows=1 footer-rows=2}\n| a |\n| ^ |\n" . 0)
+                  ("{footer-rows=1}\n|= a |\n|= ^ |\n" . 1)
+                  ;; The attributes that belong to the table, the last one wins.
+                  ("{title=\"x header-rows=1 y\"}\n| a |\n| ^ |\n" . 1)
+                  ("text\n{header-rows=1}\n| a |\n| ^ |\n" . 1)
+                  ("{header-rows=1}\n\n| a |\n| ^ |\n" . 1)
+                  ("{header-rows=1}\n%% c\n{.x}\n| a |\n| ^ |\n" . 0)
+                  ("{header-rows=1}\n{header-rows=2}\n| a |\n| ^ |\n" . 1)
+                  ("{header-rows=2 header-rows=1}\n| a |\n| ^ |\n" . 0)
+                  ("{header-rows=x}\n| a |\n| ^ |\n" . 1)
+                  ("> {header-rows=1}\n> | a |\n> | ^ |\n" . 0)
+                  ("- {header-rows=1}\n  | a |\n  | ^ |\n" . 0)
                   ;; A cell of two columns, and a missing one.
                   ("| a | < |\n| ^ | ^ |\n" . 1) ("| a |\n| b | ^ |\n" . 0)
                   ("| a | < | b |\n| x | y | ^ |\n" . 2)
@@ -3308,6 +3323,8 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
       (let ((text (format form line)))
         (ert-info (text)
           (should-not (carve-test--face-at text line))))))
+  ;; An opener takes attributes.
+  (should-not (carve-test--face-at "::: | {.x}\n# a\n:::\n" "# a"))
   (should (equal (carve-test--text-with-face "::: |\n- @u\n:::\n- b\n" 'carve-mention-face)
                  "@u"))
   (should (equal (carve-test--text-with-face "::: |\n- @u\n:::\n- b\n"
@@ -3371,7 +3388,41 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
      ("a {.b}{k=\"@u\"}\n") ("a{k=\"@u\"}\n")
      ("\\{title=\"@user\"}\n" ("\\{" . markup) ("@user" . mention))
      ("a {k=\"@u\" b\n" ("@u" . mention)) ("a {@u}\n" ("@u" . mention))
-     ("*a {k=\"b*\"} c*\n" ("*a {k=\"b*\"} c*" . bold)))))
+     ("*a {k=\"b*\"} c*\n" ("*a {k=\"b*\"} c*" . bold))
+     ;; A delimiter in a value pairs with nothing outside.
+     ("x {k=\"`\"} then `code` b\n" ("`code`" . code))
+     ("x {k=\"{%\"} then %} b\n")
+     ("a {k=\" %% \"} @u\n" ("@u" . mention))
+     ("`a {k=\"` x` b\"} c\n" ("`a {k=\"`" . code))
+     ;; A pipe cuts the braces apart, unless a code span holds it.
+     ("| {k=\"x | *b* y\"} |\n" ("|" . table) ("|" . table) ("*b*" . bold)
+      ("|" . table))
+     ("| {k=\"x ` | ` y\"} |\n" ("|" . table) ("|" . table)))))
+
+(ert-deftest carve-test-quote-markers-around-a-line-block ()
+  "The markers in front of the text of a line block are no text."
+  (pcase-dolist (`(,text . ,count) '(("> ::: |\n> - a\n> > b\n> :::\n" . 4)
+                                     ("> > ::: |\n> > > b\n> > :::\n" . 6)
+                                     ("::: |\n> a\n> > b\n:::\n" . 0)
+                                     ("> > > a > b\n" . 3)))
+    (ert-info (text)
+      (should (= count (length (carve-test--text-with-face
+                                text 'carve-blockquote-face)))))))
+
+(ert-deftest carve-test-new-table-row-refontifies-the-rows-above ()
+  "A row that moves the foot of a table changes the rows above it."
+  (with-temp-buffer
+    (rename-buffer (generate-new-buffer-name "carve-jit-table"))
+    (insert "{footer-rows=2}\n| a |\n| ^ |\n| ^ |\n")
+    (carve-mode)
+    (let ((noninteractive nil)) (font-lock-mode 1))
+    (font-lock-ensure)
+    (let ((mark (progn (goto-char (point-min)) (search-forward "^") (1- (point)))))
+      (should-not (get-text-property mark 'face))
+      (goto-char (point-max))
+      (insert "| ^ |\n")
+      (font-lock-ensure)
+      (should (eq (get-text-property mark 'face) 'carve-table-face)))))
 
 (ert-deftest carve-test-names-behind-any-sign ()
   "A letter, a digit, a backslash or the start of a value makes a name text."
