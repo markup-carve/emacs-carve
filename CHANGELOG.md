@@ -19,6 +19,7 @@ Releases before 0.1.5 are described on the
 - Quote markers, task boxes with any state, letter and roman list markers, attribute blocks behind an element, the URL and title of a reference definition, div titles, autolinks with any scheme and blocks directly behind a list marker are highlighted. An ordered marker below item text and an indented link definition are text. Lists of thousands of items are colored about ten times faster (#124).
 - A `^` or `<` in a table is colored only when it merges with a cell, and the text of a line block opens no block. A definition is colored only outside every container, and nothing in an attribute block without an element is colored. Blocks behind a description or footnote marker are highlighted, and so are mentions and tags behind any sign (#126).
 - The guide shows how to turn on **Export as PDF**, which carve-lsp offers only with the `pdfExportCommand` setting (#126).
+- Preview and import are tested against the Carve 0.2.4 CLI (#127).
 
 **Full Changelog**: https://github.com/markup-carve/emacs-carve/compare/0.2.2...0.2.3
 
