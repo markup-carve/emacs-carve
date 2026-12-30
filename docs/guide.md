@@ -51,8 +51,8 @@ changed from 0.1.
   attribute block or a `%%` comment. A pipe that is escaped or inside a code
   span is cell text, `|=` is a header mark only before a blank, a pipe or an
   alignment (`|=SUM(A1)|` is data), and `^` or `<` is a span marker only alone
-  in a cell that has a row above it or a cell to its left (columns are not
-  counted). A `^` in the first body row is text to the engine, but it has the face too.
+  in a cell that has a cell to merge with: the one above in the same head, body
+  or foot, or the one to its left.
 - Footnotes: references `[^id]`, inline footnotes `^[text]`, and definitions
   `[^id]: ...`.
 - Snippets: definitions `{$name}: value` at column 0 and uses `{{ $name }}`,
@@ -61,7 +61,8 @@ changed from 0.1.
 - Frontmatter blocks (`---`, `--- toml`, `---json`, ...) at the document
   start. Without a closing `---` the block runs to the end of the buffer.
 - Mentions `@name` and tags `#tag` (a name holds a letter, so `#123` is
-  text), inline extensions `:name[content]`, and
+  text) behind any character but a letter, a digit or a backslash, inline
+  extensions `:name[content]`, and
   CriticMarkup `{+ins+}` `{-del-}` `{# comment #}`.
 - The braced (forced) spellings `{*x*}` `{/x/}` `{_x_}` `{~x~}` `{=x=}`, each
   in the face of the mark it means, and the combined `/*bold italic*/`.

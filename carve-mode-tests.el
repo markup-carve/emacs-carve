@@ -2131,13 +2131,11 @@ came back bold - the buffer claimed something the document does not say."
            'font-lock-comment-face)))
 
 (ert-deftest carve-test-abbreviation-definition ()
-  "`*[TERM]: expansion' is a definition line, at any content column."
+  "`*[TERM]: expansion' is a definition line at column 0 (C2-B-081)."
   (should (carve-test--face-includes
            (carve-test--face-at "*[HTML]: HyperText Markup Language\n" "*[HTML]:")
            'carve-markup-face))
-  (should (carve-test--face-includes
-           (carve-test--face-at "- item\n\n  *[HTML]: HyperText\n" "*[HTML]:")
-           'carve-markup-face)))
+  (should-not (carve-test--face-at "- item\n\n  *[HTML]: HyperText\n" "*[HTML]:")))
 
 (ert-deftest carve-test-abbreviation-term-is-one-alphanumeric-word ()
   "A term holding punctuation or a space is not a definition (grammar PART 5)."
@@ -2145,11 +2143,19 @@ came back bold - the buffer claimed something the document does not say."
   (should-not (carve-test--face-at "*[HTTP API]: an interface\n" "*[HTTP API]")))
 
 (ert-deftest carve-test-definitions-at-a-content-column ()
-  "A footnote definition opens inside an item, an indented reference is text."
-  (should-not (carve-test--face-at "- item\n\n  [ref]: https://e.com\n" "[ref]:"))
-  (should (carve-test--face-includes
-           (carve-test--face-at "- item\n\n  [^a]: note\n" "[^a]:")
-           'carve-footnote-face)))
+  "A definition stands at column 0 outside every container (C2-B-081)."
+  (dolist (definition '("[ref]: https://e.com" "[^a]: note" "*[HTML]: Text"
+                        "{$ver}: 1.2"))
+    (dolist (form '("- item\n\n  %s\n" "::: note\n%s\n:::\n" " %s\n" "> a\n%s\n"))
+      (let ((text (format form definition)))
+        (ert-info (text)
+          (should-not (carve-test--face-at text (substring definition 0 4))))))
+    (should (carve-test--face-at (concat definition "\n")
+                                 (substring definition 0 4))))
+  ;; With a real definition the label is a reference.
+  (should (equal (carve-test--text-with-face "[^a]: x\n\n- b\n\n  [^a]: c\n"
+                                             'carve-footnote-face)
+                 "[^a]:[^a]")))
 
 (ert-deftest carve-test-reference-image-is-an-image ()
   "`![alt][ref]' is a reference IMAGE, `!' included.
@@ -3253,15 +3259,119 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
      ("- ***\n  > ***\n" ("-" . list-marker) ("***" . markup) ("***" . markup))
      ("- a\n  > ***\n" ("-" . list-marker)))))
 
-;; A `^' in the first body row is text, but only the whole table tells.
-(ert-deftest carve-test-lone-span-mark-has-a-face ()
-  (dolist (row '("| ^ |" "|= ^ |" "|{.c} ^ |" "| b | < |"))
-    (dolist (above '("| a |" "|= a |" "{header-rows=1}\n|= a |" "- | a |"))
-      (let ((text (concat above "\n" (if (eq (aref above 0) ?-) "  " "") row "\n")))
-        (should (equal (cons text (seq-count (lambda (piece)
-                                               (member (car piece) '("^" "<")))
-                                             (carve-test--faces-in text)))
-                       (cons text 1)))))))
+;; Each case is a table and the number of its merged cells (C2-B-172 to 174).
+(ert-deftest carve-test-span-mark-needs-a-cell-to-merge-with ()
+  (dolist (case '(("| a |\n| ^ |\n" . 1) ("| a |\n|= ^ |\n" . 1)
+                  ("| a |\n|{.c} ^ |\n" . 1) ("|= a |\n| b | < |\n" . 1)
+                  ("- | a |\n  | ^ |\n" . 1) ("  | a |\n| ^ |\n" . 1)
+                  ("| a |\n%% c\n| ^ |\n" . 1)
+                  ;; The groups of the table.
+                  ("|= a |\n| ^ |\n" . 0) ("|= a |\n|= ^ |\n" . 1)
+                  ("|= a |= b |\n| ^ |= c |\n" . 1)
+                  ("|= a | b |\n| ^ | c |\n" . 1)
+                  ("{header-rows=0}\n|= a |\n| ^ |\n" . 1)
+                  ("{header-rows=2}\n| a |\n| ^ |\n| ^ |\n" . 1)
+                  ("{footer-rows=1}\n| a |\n| ^ |\n" . 0)
+                  ("{body-rows=\"1,1\"}\n| a |\n| ^ |\n" . 0)
+                  ;; A cell of two columns, and a missing one.
+                  ("| a | < |\n| ^ | ^ |\n" . 1) ("| a |\n| b | ^ |\n" . 0)
+                  ("| a | < | b |\n| x | y | ^ |\n" . 2)
+                  ("| a | b |\n| ^ | < |\n" . 1) ("| < | < |\n" . 1)
+                  ("| a | b |\n| ^ | b |\n| ^ | b |\n" . 2)
+                  ("| a |\n+ x | y |\n| b | ^ |\n" . 1)
+                  ;; Another table.
+                  ("- | a |\n- | ^ |\n" . 0) ("- | a |\n| ^ |\n" . 0)
+                  ("- - | a |\n  | ^ |\n" . 0) ("> | a |\n| ^ |\n" . 0)
+                  ("- x\n\n  | a |\n| ^ |\n" . 0)))
+    (should (equal (cons (car case)
+                         (seq-count (lambda (piece)
+                                      (and (member (car piece) '("^" "<"))
+                                           (eq (cdr piece) 'carve-table-face)))
+                                    (carve-test--faces-in (car case))))
+                   case))))
+
+(ert-deftest carve-test-long-table-is-read-once ()
+  "Every row of a table uses the same reading of it."
+  (let ((calls 0))
+    (cl-letf* ((read (symbol-function 'carve--table-read-rows))
+               ((symbol-function 'carve--table-read-rows)
+                (lambda () (setq calls (1+ calls)) (funcall read))))
+      (carve-test--faces-in (apply #'concat (make-list 200 "| a | ^ |\n"))))
+    (should (= calls 1))))
+
+(ert-deftest carve-test-line-block-text-opens-no-block ()
+  "Every line of a line block is text, its inline markup aside (C2-B-123)."
+  (dolist (line '("- a" "1. b" "# h" "> q" ":: t" "| a |" "***" "^ c" "[^x]: z"
+                  "*[A]: b" "{.x}" "[r]: /u" "::ext[y]" "::: note" "::: figure"))
+    (dolist (form '("::: |\n%s\n:::\n" "::: |\n%s\n" "> ::: |\n> %s\n> :::\n"
+                    "- ::: |\n  %s\n  :::\n" "::: |\na\n\n%s\n:::\n"))
+      (let ((text (format form line)))
+        (ert-info (text)
+          (should-not (carve-test--face-at text line))))))
+  (should (equal (carve-test--text-with-face "::: |\n- @u\n:::\n- b\n" 'carve-mention-face)
+                 "@u"))
+  (should (equal (carve-test--text-with-face "::: |\n- @u\n:::\n- b\n"
+                                             'carve-list-marker-face)
+                 "-")))
+
+(ert-deftest carve-test-block-behind-a-description-or-footnote ()
+  (dolist (marker '(":: t\n: " "> :: t\n> : " "- :: t\n  : " "[^1]: " "[^a b]: "))
+    (pcase-dolist (`(,block ,search ,face)
+                   '(("- a" "- a" carve-list-marker-face)
+                     ("- - [ ] a" "[ ]" carve-markup-face)
+                     ("2. a" "2." carve-list-marker-face)
+                     ("# h" "h" carve-heading-face)
+                     ("| a |" "|" carve-table-face)
+                     ("> q" "> q" carve-blockquote-face)
+                     ("***" "***" carve-markup-face)
+                     ("::: note" "note" carve-admonition-face)))
+      (let ((text (concat marker block "\n")))
+        (ert-info (text)
+          (should (carve-test--face-includes
+                   (with-temp-buffer
+                     (insert text) (carve-mode) (font-lock-ensure)
+                     (goto-char (point-max))
+                     (search-backward search)
+                     (get-text-property (point) 'face))
+                   face))))))
+  (should-not (carve-test--face-at "x\n[^1]: - a\n" "- a"))
+  (should-not (carve-test--face-at ":: - a\n" "- a")))
+
+(ert-deftest carve-test-indented-line-opens-a-paragraph ()
+  (dolist (text '("\t>:::\n## H\n" " x\n## H\n" "a\n\n  x\n## H\n"
+                  "- a\n\n  x\n## H\n" "::: note\n  x\n## H\n:::\n"
+                  ;; So do a caret line without a block and quoted text.
+                  "^ c\n## H\n" "> a\n## H\n" "> - a\n## H\n"))
+    (ert-info (text) (should-not (carve-test--face-at text "## H"))))
+  (dolist (text '("  x\n\n## H\n" "| a |\n^ c\n## H\n" "> a\n^ c\n## H\n"
+                  "> # a\n## H\n"))
+    (ert-info (text)
+      (should (eq (carve-test--face-at text "## H") 'carve-markup-face))))
+  (should-not (carve-test--face-at "\tx\n1. a\n" "1."))
+  (should-not (carve-test--face-at "> a\n- b\n" "- b"))
+  (should (eq (carve-test--face-at "- a\n\n  x\n- b\n" "- b")
+              'carve-list-marker-face)))
+
+(ert-deftest carve-test-blocks-past-the-nesting-limit-are-text ()
+  "At most 200 blocks are open at once (C2-B-190)."
+  (pcase-dolist (`(,block . ,depth) '(("::: x" . 199) (":: t" . 199) ("- a" . 198)
+                                      ("# h" . 200) ("***" . 200) ("| a |" . 200)))
+    (dolist (extra '(0 1))
+      (let ((text (concat (apply #'concat (make-list (+ depth extra) "> ")) block "\n")))
+        (ert-info ((format "%s behind %d markers" block (+ depth extra)))
+          (should (eq (null (carve-test--face-at text block)) (= extra 1)))))))
+  (should (= 200 (length (carve-test--text-with-face
+                          (concat (apply #'concat (make-list 201 "> ")) "a\n")
+                          'carve-blockquote-face)))))
+
+(ert-deftest carve-test-literal-attribute-block-is-text ()
+  "Nothing in an attribute block without a host is markup (C2-I-036)."
+  (carve-test--should-paint
+   '(("a {k=<http://y>} b\n") ("a {k=\"*b* `c` [l](u) -- @u\"} b\n")
+     ("a {.b}{k=\"@u\"}\n") ("a{k=\"@u\"}\n")
+     ("\\{title=\"@user\"}\n" ("\\{" . markup) ("@user" . mention))
+     ("a {k=\"@u\" b\n" ("@u" . mention)) ("a {@u}\n" ("@u" . mention))
+     ("*a {k=\"b*\"} c*\n" ("*a {k=\"b*\"} c*" . bold)))))
 
 (ert-deftest carve-test-names-behind-any-sign ()
   "A letter, a digit, a backslash or the start of a value makes a name text."
@@ -3271,8 +3381,13 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
      ("a@user 1#tag é@user\n")
      ("\\@user\n" ("\\@" . markup))
      ("#café @café {#café} {#a}\n")
-     ("</#a|text> </#a>\n" ("</#a|text>" . url) ("</#a>" . url))
-     ("</#a|@user>\n" ("</#a|@user>" . url))
+     ("</#a|text> </#a>\n" ("</#a>" . url))
+     ("</#a|@user>\n")
+     ("-@user @alice,@bob x=\"@u\" @a.@b @a-\n" ("@user" . mention)
+      ("@alice" . mention) ("@bob" . mention) ("@u" . mention) ("@a" . mention)
+      ("@b" . mention) ("@a" . mention))
+     ("|@user|#tag|\n" ("|" . table) ("@user" . mention) ("|" . table)
+      ("#tag" . tag) ("|" . table))
      ("a {title=\"@user\"} {title='@user'} {#id data=#tag}\n")
      ("| {title=\"a | @user\"} |\n" ("|" . table) ("|" . table)
       ("@user" . mention) ("|" . table))
