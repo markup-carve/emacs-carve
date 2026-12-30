@@ -1394,6 +1394,9 @@ LENGTHS are the colon runs of the divs open below the line at POS.")
 (defun carve--verbatim-invalidate (beg _end _len)
   "Drop the cached verbatim regions at or after BEG."
   (setq carve--table-change (min beg (or carve--table-change beg)))
+  ;; A deletion at the end of the buffer leaves no text to refontify.
+  (when (and font-lock-mode (= beg (point-max)) (> beg (point-min)))
+    (font-lock-flush (1- beg) beg))
   (when carve--verbatim-scanned
     (setq beg (carve--attachment-change-start beg)
           carve--verbatim-open nil)
@@ -3338,16 +3341,19 @@ Point is on the first row."
     (beginning-of-line)
     (looking-at-p carve--table-line-re)))
 
-(defun carve--container-content (column)
+(defun carve--container-content ()
   "Move behind the item, description and footnote markers of this line.
-Point is behind its quote markers.  Return non-nil when there are some and a
-line at COLUMN belongs to what they open."
-  (let ((beg (point)) (body (carve--body-line-content)) item)
-    (when body (goto-char body))
+Point is behind its quote markers.  Return the column of the last marker, or
+nil when there is none.  What it opens takes the lines indented past it."
+  (let ((body (carve--body-line-content)) item column)
+    (when body
+      (setq column (carve--source-column))
+      (goto-char body))
     (while (setq item (carve--item-marker-at-point))
+      (setq column (carve--source-column))
       (goto-char (nth 3 item))
       (skip-chars-forward " \t"))
-    (and (> (point) beg) (>= column (if body 2 (carve--source-column))))))
+    column))
 
 (defun carve--table-attribute-lines ()
   "Return the attribute blocks above the table whose first row is at point.
@@ -3362,18 +3368,16 @@ Each line is a string, the nearest one first.  Comments may stand between."
                   (zerop (forward-line -1))
                   (= depth (carve--quote-depth))
                   (save-excursion
-                    (let ((start (point)) content inside marked)
+                    (let ((start (point)) marker)
                       (looking-at "[ \t]*\\(?:> [ \t]*\\)*")
                       (goto-char (match-end 0))
-                      (setq content (point)
-                            inside (carve--container-content column)
-                            marked (> (point) content))
+                      (setq marker (carve--container-content))
                       (cond
-                       ((and marked (not inside)) (setq lines nil))
+                       ((and marker (<= column marker)) nil)
                        ((looking-at (concat "\\(" carve--attribute-run-re "\\)[ \t]*$"))
                         (push (match-string-no-properties 1) lines)
-                        (setq top (if marked 'item start)))
-                       (t (and (not marked)
+                        (setq top (if marker 'item start)))
+                       (t (and (not marker)
                                (looking-at "%%\\(?:[^%]\\|$\\)"))))))))
       ;; Directly under text the first of them is text, and so are the others.
       (and lines

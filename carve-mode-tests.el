@@ -3290,6 +3290,9 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
                   ("- {header-rows=1}\n  | a |\n  | ^ |\n" . 0)
                   ("[^a]: {header-rows=1}\n  | a |\n  | ^ |\n" . 0)
                   ("- {header-rows=1}\n| a |\n| ^ |\n" . 1)
+                  ("- [ ] {header-rows=1}\n  | a |\n  | ^ |\n" . 0)
+                  ("- {header-rows=1}\n | a |\n | ^ |\n" . 0)
+                  ("- - {header-rows=1}\n  | a |\n  | ^ |\n" . 1)
                   ("- x\n  {header-rows=1}\n  | a |\n  | ^ |\n" . 1)
                   ("{header-rows}\n| a |\n| ^ |\n" . 0)
                   ("{.x Header-Rows=\"1\"}\n| a |\n| ^ |\n" . 0)
@@ -3431,7 +3434,12 @@ A PIECE is (TEXT . FACE) with FACE a symbol without `carve-' and `-face'."
       (goto-char (point-max))
       (insert "| ^ |\n")
       (font-lock-ensure)
-      (should (eq (get-text-property mark 'face) 'carve-table-face)))))
+      (should (eq (get-text-property mark 'face) 'carve-table-face))
+      ;; Without the new row it is in the foot again.
+      (forward-line -1)
+      (delete-region (point) (point-max))
+      (font-lock-ensure)
+      (should-not (get-text-property mark 'face)))))
 
 (ert-deftest carve-test-names-behind-any-sign ()
   "A letter, a digit, a backslash or the start of a value makes a name text."
