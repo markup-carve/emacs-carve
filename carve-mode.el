@@ -770,33 +770,25 @@ That is a line indented past the marker (C2-B-154), or a comment."
                 ;; marker below it opens another item.
                 (not (and (eq kind 'marker) (> label 0))))))))
 
-(defun carve--literal-name-p (beg end)
-  "Non-nil when the mention or tag from BEG to END is part of a literal token.
-That is a word going on with another letter, `</#a|b>' or `{#a}'."
-  (save-excursion
-    (save-match-data
-      (goto-char end)
-      (or (looking-at "[[:alnum:]]")
-          (progn (goto-char (max (point-min) (1- beg)))
-                 (looking-at carve--marker-attribute-re))
-          (progn (skip-chars-backward "^<> \t\n" (max (point-min) (- beg 200)))
-                 (and (eq (char-before) ?<)
-                      (looking-at "/#[^> \t\n]\\{1,200\\}>")))))))
-
 (defun carve--fontify-name (sigil limit)
-  "Search for a mention or tag with SIGIL between point and LIMIT."
+  "Search for a mention or tag with SIGIL between point and LIMIT.
+A broken cross-reference such as `</#a|b>' and an attribute block in the text
+are literal as a whole, and so is a name that goes on with another letter."
   (let ((re (rx-to-string
-             `(seq (or bol (not (in alnum ?\\)))
-                   (group ,sigil (one-or-more (in "a-zA-Z0-9_-"))
-                          (zero-or-more "." (one-or-more (in "a-zA-Z0-9_-")))))
+             `(or (seq "</#" (one-or-more (not (in "<> \t\n"))) ">")
+                  ,carve--attribute-block-rx
+                  (seq (or bol (not (in alnum ?\\)))
+                       (group-n 9 ,sigil (one-or-more (in "a-zA-Z0-9_-"))
+                                (zero-or-more "." (one-or-more (in "a-zA-Z0-9_-"))))))
              t))
         found)
     (while (and (not found) (re-search-forward re limit t))
-      (when (and (string-match-p "[a-zA-Z]" (match-string 1))
-                 (not (carve--literal-name-p (match-beginning 1) (match-end 1))))
-        (setq found t))
-      ;; Resume after the sigil: a later name on the line may still qualify.
-      (unless found (goto-char (1+ (match-beginning 1)))))
+      (cond ((not (match-beginning 9)) (backward-char))
+            ((and (string-match-p "[a-zA-Z]" (match-string 9))
+                  (not (looking-at-p "\\.?[[:alnum:]]")))
+             (setq found t))
+            ;; Resume after the sigil: a later name on the line may still qualify.
+            (t (goto-char (1+ (match-beginning 9))))))
     found))
 
 (defun carve--fontify-block-opener (re limit &optional outside)
@@ -3019,8 +3011,9 @@ indented past the marker goes on with it."
                                (point))))))
       (cdr carve--table-above-cache))))
 
-(defun carve--table-header-cells-p (start)
-  "Non-nil when the cells of the row at START are headers or merge with one."
+(defun carve--table-header-cells-p (start above)
+  "Non-nil when the cells of the row at START are headers or merge with one.
+ABOVE is non-nil when a `^\\=' has a row to merge with."
   (save-excursion
     (goto-char start)
     (let ((eol (line-end-position)) (more t) header)
@@ -3028,9 +3021,13 @@ indented past the marker goes on with it."
                   (not (looking-at carve--table-row-tail-re)))
         (cond ((looking-at "=[ \t|<>?{~]") (setq header t))
               ((not (and (looking-at carve--table-cell-re)
-                         (or header (eq (char-after (match-beginning 1)) ?^))))
+                         (if (eq (char-after (match-beginning 1)) ?^) above header)))
                (setq more nil))))
       (and more header))))
+
+(defconst carve--table-attached-re
+  "[ \t>]*\\(?:%%\\(?:[^%\n]\\|$\\)\\|\\(?:[-*] +\\)?{\\(?:\\(?:.* \\)?\\(header-rows=\\)\\)?.*}[ \t]*$\\)"
+  "A comment or attribute line above a table, group 1 its header count.")
 
 (defvar-local carve--table-head-cache nil
   "The rows known to be in a table head or not, as (KEY . TABLE).")
@@ -3050,12 +3047,13 @@ The head is the header rows at the top, unless `header-rows' counts them."
           (setq start (carve--table-start) above (carve--table-row-above))
           (cond
            ((not (or (eq (char-after start) ?+)
-                     (carve--table-header-cells-p start)))
+                     (carve--table-header-cells-p start above)))
             (setq answer nil))
            (above (goto-char above))
-           (t (setq answer
-                    (not (and (zerop (forward-line -1))
-                              (looking-at "[^\n]*{[^\n]*header-rows="))))))))
+           (t (setq answer t)
+              (while (and answer (zerop (forward-line -1))
+                          (looking-at carve--table-attached-re))
+                (when (match-beginning 1) (setq answer nil)))))))
       (puthash pos answer (cdr carve--table-head-cache)))))
 
 (defun carve--table-span-p (pipe marker)
@@ -4381,9 +4379,9 @@ Without one the line is paragraph text, inside a quote or out of it."
     ;; `ping @markus.' the dot is sentence punctuation (`dotted_name').  The
     ;; name holds an ASCII letter, so `#123' and `@5' are text (carve#4809).
     ((lambda (limit) (carve--fontify-name "@" limit))
-     (1 'carve-mention-face))
+     (9 'carve-mention-face))
     ((lambda (limit) (carve--fontify-name "#" limit))
-     (1 'carve-tag-face))
+     (9 'carve-tag-face))
 
     ;; Extension inline: :name[content]
     ;;
